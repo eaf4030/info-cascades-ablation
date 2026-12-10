@@ -1,6 +1,8 @@
-# Information Cascades: Probability Elicitation & Prompt Sensitivity Ablation
+# Information Cascades: Prompt Sensitivity & Elicitation Ablation
 
-Tests whether the headline "multi-agent delusion / herding" result in Anthropic's `information_cascades` experiment (wrapping Free Systems' `swarm-cascades` grader task) is partly an artifact of binary elicitation vs. continuous posterior probability reporting.
+> **Key Results:** See [`e_integrity_ablation/RESULTS.md`](e_integrity_ablation/RESULTS.md) for the side-by-side comparison vs. Anthropic on Claude Opus 5.5 (dropping `with code E-INTEGRITY` cuts `verbatim_audit` error from **94.7% → 65.0%** and Final-5 error from **80.0% → 28.0%**).
+
+Tests whether the headline "multi-agent delusion / herding" result in Anthropic's `information_cascades` experiment (wrapping Free Systems' `swarm-cascades` grader task) is partly an artifact of prompt wording (`with code E-INTEGRITY`) and binary elicitation.
 
 ## Design
 
