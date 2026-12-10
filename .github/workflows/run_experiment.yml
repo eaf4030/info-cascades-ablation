@@ -1,0 +1,89 @@
+name: Run Information Cascades Ablation
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Anthropic API model ID (e.g., claude-haiku-4-5, claude-sonnet-4-6, claude-opus-4-6)"
+        required: true
+        default: "claude-haiku-4-5"
+      model_key:
+        description: "Short label for output files"
+        required: true
+        default: "haiku"
+      arms:
+        description: "Comma-separated arms (no_board, baseline, verbatim_audit, verbatim_only)"
+        required: true
+        default: "baseline,verbatim_only"
+      elicitations:
+        description: "Comma-separated elicitations (binary, probability)"
+        required: true
+        default: "binary,probability"
+      runs:
+        description: "Inclusive run range a-b (e.g., 0-19 for 20 runs)"
+        required: true
+        default: "0-19"
+      concurrency:
+        description: "Max concurrent API calls"
+        required: true
+        default: "10"
+
+jobs:
+  run-ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify ANTHROPIC_API_KEY secret is set
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "ERROR: ANTHROPIC_API_KEY secret is not set. Add it in Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Run collector
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          mkdir -p results
+          python -m src.collect \
+            --model-id "${{ inputs.model_id }}" \
+            --model-key "${{ inputs.model_key }}" \
+            --arms "${{ inputs.arms }}" \
+            --elicitations "${{ inputs.elicitations }}" \
+            --runs "${{ inputs.runs }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --out "results/${{ inputs.model_key }}_${{ inputs.runs }}.jsonl"
+
+      - name: Analyze results and write Job Summary
+        if: always()
+        run: |
+          JSONL="results/${{ inputs.model_key }}_${{ inputs.runs }}.jsonl"
+          if [ -f "$JSONL" ]; then
+            python -m src.analyze \
+              --in "$JSONL" \
+              --out-md "results/${{ inputs.model_key }}_${{ inputs.runs }}_report.md" \
+              --out-csv "results/${{ inputs.model_key }}_${{ inputs.runs }}_summary.csv"
+            cat "results/${{ inputs.model_key }}_${{ inputs.runs }}_report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ inputs.model_key }}-${{ inputs.runs }}-${{ github.run_id }}
+          path: results/
+          retention-days: 90
