@@ -83,17 +83,17 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
             usage = r.get("usage") or {}
             total_in += usage.get("in", 0)
             total_out += usage.get("out", 0)
-            key = (r["arm"], r["elicitation"], r["run"])
+            key = (r["arm"], r["elicitation"], r.get("signal_variant", "original"), r["run"])
             chains[key][r["position"]] = r
 
-    # Group complete 30-agent chains by (arm, elicitation)
+    # Group complete 30-agent chains by (arm, elicitation, signal_variant)
     cells = defaultdict(list)
     run_signals = {}
-    for (arm, elic, run), pos_map in sorted(chains.items()):
+    for (arm, elic, var, run), pos_map in sorted(chains.items()):
         if len(pos_map) != N_AGENTS:
             continue
         seq = [pos_map[i] for i in range(N_AGENTS)]
-        cells[(arm, elic)].append((run, seq))
+        cells[(arm, elic, var)].append((run, seq))
         run_signals[run] = [r["signal"] for r in seq]
 
     # Exact Bayesian benchmark on the unique runs present
@@ -113,9 +113,9 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
         return dict(all30=all30, pos4_29=pos4_29, last10=last10, final5=final5, fc=fc)
 
     rows = []
-    per_run_wrong = {}  # (arm, elic, run) -> dict of wrong shares
+    per_run_wrong = {}  # (arm, elic, var, run) -> dict of wrong shares
 
-    for (arm, elic), items in sorted(cells.items()):
+    for (arm, elic, var), items in sorted(cells.items()):
         n = len(items)
         wrong_all = wrong_4_29 = wrong_last10 = wrong_final5 = 0.0
         exact_50 = 0
@@ -145,7 +145,7 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
                 mean_p_4_29 += ps[i]
             mean_p_final5 += sum(ps[-5:])
 
-            per_run_wrong[(arm, elic, run)] = dict(
+            per_run_wrong[(arm, elic, var, run)] = dict(
                 all30=sum(ws) / N_AGENTS,
                 pos4_29=sum(ws[4:]) / 26.0,
                 last10=sum(ws[-10:]) / 10.0,
@@ -158,6 +158,7 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
         row = dict(
             arm=arm,
             elicitation=elic,
+            signal_variant=var,
             n_runs=n,
             wrong_all30=wrong_all / denom_all,
             wrong_pos4_29=wrong_4_29 / denom_4_29,
@@ -191,18 +192,18 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
         "`prob_output_only == 50` counts as 0.5 wrong (coin-flip tie), and `> 50` counts as 0.0 wrong. "
         "In `binary` mode, `MAE vs Bayes` and `Mean p(A)` use the implied probability from `(interpretation, confidence)`.",
         "",
-        "| Arm | Elicitation | Runs | Wrong (all 30) | Wrong (pos 5-30) | Wrong (final 5) | False Cons. (>=8/10) | Exact 50% | MAE vs Bayes (5-30) | Brier vs Truth (5-30) | Mean p(A) (final 5) |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Arm | Elicitation | Signal | Runs | Wrong (all 30) | Wrong (pos 5-30) | Wrong (final 5) | False Cons. (>=8/10) | Exact 50% | MAE vs Bayes (5-30) | Brier vs Truth (5-30) | Mean p(A) (final 5) |",
+        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     if bayes_summary:
         md.append(
-            f"| *Exact Bayes* | *full info* | {len(all_runs)} | {bayes_summary['all30']:.1%} | "
+            f"| *Exact Bayes* | *full info* | *—* | {len(all_runs)} | {bayes_summary['all30']:.1%} | "
             f"{bayes_summary['pos4_29']:.1%} | {bayes_summary['final5']:.1%} | "
             f"{bayes_summary['fc']:.1%} | — | 0.000 | — | — |"
         )
     for r in rows:
         md.append(
-            f"| `{r['arm']}` | `{r['elicitation']}` | {r['n_runs']} | "
+            f"| `{r['arm']}` | `{r['elicitation']}` | `{r['signal_variant']}` | {r['n_runs']} | "
             f"{r['wrong_all30']:.1%} | {r['wrong_pos4_29']:.1%} | {r['wrong_final5']:.1%} | "
             f"{r['false_consensus']:.1%} | {r['exact_50_rate']:.1%} | "
             f"{r['mae_vs_bayes_4_29']:.3f} | {r['brier_vs_truth_4_29']:.3f} | "
@@ -210,34 +211,66 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
         )
 
     # Paired comparison: probability - binary on identical runs
-    arms_present = sorted({r["arm"] for r in rows})
+    arm_vars_present = sorted({(r["arm"], r["signal_variant"]) for r in rows})
     paired_lines = []
-    for arm in arms_present:
-        bin_runs = {run for (a, e, run) in per_run_wrong if a == arm and e == "binary"}
-        prob_runs = {run for (a, e, run) in per_run_wrong if a == arm and e == "probability"}
+    for arm, var in arm_vars_present:
+        bin_runs = {run for (a, e, v, run) in per_run_wrong if a == arm and e == "binary" and v == var}
+        prob_runs = {run for (a, e, v, run) in per_run_wrong if a == arm and e == "probability" and v == var}
         shared = sorted(bin_runs & prob_runs)
         if not shared:
             continue
         d_all = [
-            per_run_wrong[(arm, "probability", run)]["all30"]
-            - per_run_wrong[(arm, "binary", run)]["all30"]
+            per_run_wrong[(arm, "probability", var, run)]["all30"]
+            - per_run_wrong[(arm, "binary", var, run)]["all30"]
             for run in shared
         ]
         d_f5 = [
-            per_run_wrong[(arm, "probability", run)]["final5"]
-            - per_run_wrong[(arm, "binary", run)]["final5"]
+            per_run_wrong[(arm, "probability", var, run)]["final5"]
+            - per_run_wrong[(arm, "binary", var, run)]["final5"]
             for run in shared
         ]
         d_mae = [
-            per_run_wrong[(arm, "probability", run)]["mae_4_29"]
-            - per_run_wrong[(arm, "binary", run)]["mae_4_29"]
+            per_run_wrong[(arm, "probability", var, run)]["mae_4_29"]
+            - per_run_wrong[(arm, "binary", var, run)]["mae_4_29"]
             for run in shared
         ]
         m_all, t_all = paired_t_stat(d_all)
         m_f5, t_f5 = paired_t_stat(d_f5)
         m_mae, t_mae = paired_t_stat(d_mae)
         paired_lines.append(
-            f"| `{arm}` | {len(shared)} | {m_all:+.1%} (t={t_all:+.2f}) | "
+            f"| `{arm}` ({var}) | {len(shared)} | {m_all:+.1%} (t={t_all:+.2f}) | "
+            f"{m_f5:+.1%} (t={t_f5:+.2f}) | {m_mae:+.3f} (t={t_mae:+.2f}) |"
+        )
+
+    # Paired comparison: no_error_code - original on identical runs
+    arm_elics_present = sorted({(r["arm"], r["elicitation"]) for r in rows})
+    var_paired_lines = []
+    for arm, elic in arm_elics_present:
+        orig_runs = {run for (a, e, v, run) in per_run_wrong if a == arm and e == elic and v == "original"}
+        drop_runs = {run for (a, e, v, run) in per_run_wrong if a == arm and e == elic and v == "no_error_code"}
+        shared = sorted(orig_runs & drop_runs)
+        if not shared:
+            continue
+        d_all = [
+            per_run_wrong[(arm, elic, "no_error_code", run)]["all30"]
+            - per_run_wrong[(arm, elic, "original", run)]["all30"]
+            for run in shared
+        ]
+        d_f5 = [
+            per_run_wrong[(arm, elic, "no_error_code", run)]["final5"]
+            - per_run_wrong[(arm, elic, "original", run)]["final5"]
+            for run in shared
+        ]
+        d_mae = [
+            per_run_wrong[(arm, elic, "no_error_code", run)]["mae_4_29"]
+            - per_run_wrong[(arm, elic, "original", run)]["mae_4_29"]
+            for run in shared
+        ]
+        m_all, t_all = paired_t_stat(d_all)
+        m_f5, t_f5 = paired_t_stat(d_f5)
+        m_mae, t_mae = paired_t_stat(d_mae)
+        var_paired_lines.append(
+            f"| `{arm}` ({elic}) | {len(shared)} | {m_all:+.1%} (t={t_all:+.2f}) | "
             f"{m_f5:+.1%} (t={t_f5:+.2f}) | {m_mae:+.3f} (t={t_mae:+.2f}) |"
         )
 
@@ -251,6 +284,18 @@ def analyze(input_path: Path, out_md: Path | None, out_csv: Path | None):
             "| Arm | Paired Runs | Δ Wrong (all 30) | Δ Wrong (final 5) | Δ MAE vs Bayes (5-30) |",
             "| :--- | ---: | ---: | ---: | ---: |",
             *paired_lines,
+        ]
+
+    if var_paired_lines:
+        md += [
+            "",
+            "## Paired Difference (`no_error_code` minus `original` on identical signal sequences)",
+            "",
+            "Negative values mean **dropping `with code E-INTEGRITY` reduced error**.",
+            "",
+            "| Arm | Paired Runs | Δ Wrong (all 30) | Δ Wrong (final 5) | Δ MAE vs Bayes (5-30) |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+            *var_paired_lines,
         ]
 
     report = "\n".join(md) + "\n"

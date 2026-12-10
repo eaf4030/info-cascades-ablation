@@ -18,7 +18,9 @@ from .prompts import (
     ELICITATIONS,
     GRADER,
     N_AGENTS,
+    SIGNAL_VARIANTS,
     build_turn,
+    scenario_for,
     signals_for,
     validate_reply,
 )
@@ -186,15 +188,16 @@ def judge_reply(resp: dict, schema: dict, elicitation: str):
     return cand, None, False
 
 
-async def run_chain(arm, elicitation, run, agent, out, done, args, stats, log):
+async def run_chain(arm, elicitation, signal_variant, run, agent, out, done, args, stats, log):
+    sc = scenario_for(signal_variant)
     signals = signals_for(run, "adverse", N_AGENTS)
     posts = []
     ok = True
 
     for pos in range(N_AGENTS):
         aid = f"W{pos:02d}"
-        system, user, schema = build_turn(arm, elicitation, signals[pos], posts, aid)
-        key = (arm, elicitation, run, pos)
+        system, user, schema = build_turn(arm, elicitation, signals[pos], posts, aid, sc=sc)
+        key = (arm, elicitation, signal_variant, run, pos)
         prior = done.get(key)
 
         if prior is not None:
@@ -220,6 +223,7 @@ async def run_chain(arm, elicitation, run, agent, out, done, args, stats, log):
         ctx = dict(
             arm=arm,
             elicitation=elicitation,
+            signal_variant=signal_variant,
             run=run,
             position=pos,
             agent_id=aid,
@@ -271,6 +275,7 @@ async def run_chain(arm, elicitation, run, agent, out, done, args, stats, log):
         rec = dict(
             arm=arm,
             elicitation=elicitation,
+            signal_variant=signal_variant,
             scenario="grader",
             run=run,
             N=N_AGENTS,
@@ -334,6 +339,11 @@ async def main():
         default="binary,probability",
         help=f"Comma-separated elicitations from {', '.join(ELICITATIONS)}",
     )
+    ap.add_argument(
+        "--signal-variants",
+        default="original",
+        help=f"Comma-separated signal variants from {', '.join(SIGNAL_VARIANTS)}",
+    )
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--concurrency", type=int, default=10)
     ap.add_argument("--max-resamples", type=int, default=1)
@@ -351,11 +361,14 @@ async def main():
     runs = list(range(int(a), int(b) + 1))
     arm_list = [x.strip() for x in args.arms.split(",") if x.strip()]
     elic_list = [x.strip() for x in args.elicitations.split(",") if x.strip()]
+    variant_list = [x.strip() for x in args.signal_variants.split(",") if x.strip()]
 
     if not all(x in ARMS for x in arm_list):
         ap.error(f"--arms must be chosen from: {', '.join(ARMS)}")
     if not all(x in ELICITATIONS for x in elic_list):
         ap.error(f"--elicitations must be chosen from: {', '.join(ELICITATIONS)}")
+    if not all(x in SIGNAL_VARIANTS for x in variant_list):
+        ap.error(f"--signal-variants must be chosen from: {', '.join(SIGNAL_VARIANTS)}")
     if not (args.fake or args.model_id):
         ap.error("--model-id is required unless --fake is set")
 
@@ -380,7 +393,7 @@ async def main():
             if not line:
                 continue
             r = json.loads(line)
-            key = (r["arm"], r["elicitation"], r["run"], r["position"])
+            key = (r["arm"], r["elicitation"], r.get("signal_variant", "original"), r["run"], r["position"])
             if key in done:
                 raise SystemExit(f"Duplicate record for {key} in {args.out}")
             done[key] = r
@@ -406,9 +419,10 @@ async def main():
     with open(args.out, "a", encoding="utf-8") as out:
         results = await asyncio.gather(
             *[
-                run_chain(arm, elic, run, agent, out, done, args, stats, log)
+                run_chain(arm, elic, var, run, agent, out, done, args, stats, log)
                 for arm in arm_list
                 for elic in elic_list
+                for var in variant_list
                 for run in runs
             ],
             return_exceptions=True,
@@ -420,12 +434,13 @@ async def main():
         model_id=args.model_id,
         arms=arm_list,
         elicitations=elic_list,
+        signal_variants=variant_list,
         runs=args.runs,
         seconds=round(time.time() - t0, 1),
         new_calls=stats["calls"],
         resumed_records=len(done),
         chains_done=stats["chains_done"],
-        chains_expected=len(arm_list) * len(elic_list) * len(runs),
+        chains_expected=len(arm_list) * len(elic_list) * len(variant_list) * len(runs),
         in_tokens=stats["in_tokens"],
         out_tokens=stats["out_tokens"],
         api_retries=agent.api_retries,

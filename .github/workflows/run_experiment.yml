@@ -19,6 +19,10 @@ on:
         description: "Comma-separated elicitations (binary, probability)"
         required: true
         default: "binary,probability"
+      signal_variants:
+        description: "Comma-separated signal variants (original, no_error_code)"
+        required: true
+        default: "original"
       runs:
         description: "Inclusive run range a-b (e.g., 0-19 for 20 runs)"
         required: true
@@ -64,6 +68,7 @@ jobs:
             --model-key "${{ inputs.model_key }}" \
             --arms "${{ inputs.arms }}" \
             --elicitations "${{ inputs.elicitations }}" \
+            --signal-variants "${{ inputs.signal_variants }}" \
             --runs "${{ inputs.runs }}" \
             --concurrency "${{ inputs.concurrency }}" \
             --out "results/${{ inputs.model_key }}_${{ inputs.runs }}.jsonl"
