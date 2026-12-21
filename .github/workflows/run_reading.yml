@@ -4,13 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       model_id:
-        description: "Anthropic API model ID"
+        description: "Model ID (gemini-* uses the Gemini API, anything else Anthropic)"
         required: true
-        default: "claude-haiku-4-5"
+        default: "gemini-helium"
       model_key:
         description: "Short label for output files"
         required: true
-        default: "haiku"
+        default: "helium"
+      thinking_level:
+        description: "Gemini thinking level: minimal, low, medium, high, xhigh (blank = model default)"
+        required: false
+        default: "low"
       experiments:
         description: "writing, reading, or both (writing runs first; the 'real' framing needs it)"
         required: true
@@ -51,13 +55,15 @@ jobs:
           python -m src.reading --fake bayes --out-dir /tmp/check --variants original --reps 1
           python -m src.analyze_reading --dir /tmp/check > /dev/null
 
-      - name: Verify ANTHROPIC_API_KEY secret is set
+      - name: Verify the API key secret is set
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "ERROR: ANTHROPIC_API_KEY secret is not set."; exit 1
-          fi
+          case "${{ inputs.model_id }}" in
+            gemini*) [ -n "$GEMINI_API_KEY" ] || { echo "ERROR: GEMINI_API_KEY secret is not set."; exit 1; } ;;
+            *)       [ -n "$ANTHROPIC_API_KEY" ] || { echo "ERROR: ANTHROPIC_API_KEY secret is not set."; exit 1; } ;;
+          esac
 
       - name: Show planned number of calls
         run: |
@@ -68,8 +74,10 @@ jobs:
       - name: Run experiments
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          python -m src.reading \
+          TL="${{ inputs.thinking_level }}"
+          python -m src.reading ${TL:+--thinking-level "$TL"} \
             --model-id "${{ inputs.model_id }}" --model-key "${{ inputs.model_key }}" \
             --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
             --framings "${{ inputs.framings }}" --reps "${{ inputs.reps }}" \

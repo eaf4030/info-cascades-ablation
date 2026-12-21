@@ -398,9 +398,11 @@ async def main():
                 raise SystemExit(f"Duplicate record for {key} in {args.out}")
             done[key] = r
 
-    agent = FakeClient() if args.fake else LiveClient(
-        args.model_id, args.max_tokens, args.concurrency, log
-    )
+    if args.fake:
+        agent = FakeClient()
+    else:
+        from .clients import make_client  # Gemini if the model ID starts with "gemini"
+        agent = make_client(args.model_id, args.max_tokens, args.concurrency, log)
 
     stats = dict(
         calls=0,

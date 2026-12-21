@@ -308,6 +308,8 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--concurrency", type=int, default=10)
     ap.add_argument("--max-resamples", type=int, default=1)
+    ap.add_argument("--thinking-level", default=None,
+                    help="Gemini only: minimal, low, medium, high or xhigh (default: the model's own default)")
     ap.add_argument("--fake", choices=("bayes", "own_signal", "herd"), default=None)
     ap.add_argument("--dry-run", action="store_true", help="print trial counts and one example prompt, call nothing")
     args = ap.parse_args()
@@ -355,8 +357,8 @@ def main():
     if args.fake:
         agent = FakeReader(args.fake)
     else:
-        from .collect import LiveClient
-        agent = LiveClient(args.model_id, args.max_tokens, args.concurrency, log)
+        from .clients import make_client
+        agent = make_client(args.model_id, args.max_tokens, args.concurrency, log, args.thinking_level)
 
     t0 = time.time()
     summary = {}

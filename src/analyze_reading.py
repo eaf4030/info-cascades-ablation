@@ -28,6 +28,8 @@ from pathlib import Path
 from .reading import LLR
 
 CLIP = 0.005
+# USD per million input / output tokens (standard tier; thinking billed as output)
+PRICES = {"gemini-helium": (1.50, 7.50)}
 
 
 def logit(p: float) -> float:
@@ -215,12 +217,15 @@ def main():
     reading = [r for r in load(d / "reading.jsonl") if r["experiment"] == "reading"]
     writing = [r for r in load(d / "writing.jsonl") if r["experiment"] == "writing"]
     models = sorted({r.get("model_id") or "?" for r in reading + writing})
-    tokens = sum((r.get("usage") or {}).get("in", 0) for r in reading + writing), \
-        sum((r.get("usage") or {}).get("out", 0) for r in reading + writing)
+    tok_in = sum((r.get("usage") or {}).get("in", 0) for r in reading + writing)
+    tok_out = sum((r.get("usage") or {}).get("out", 0) for r in reading + writing)
+    tok_think = sum((r.get("usage") or {}).get("thinking", 0) for r in reading + writing)
+    price = next((PRICES[m] for m in models if m in PRICES), None)
+    cost = f" · cost ≈ ${(tok_in * price[0] + tok_out * price[1]) / 1e6:.2f}" if price else ""
 
     lines = [f"# Belief formation: reading and writing\n",
              f"Model: {', '.join(models)} · reading trials: {len(reading)} · writing trials: {len(writing)} · "
-             f"tokens in/out: {tokens[0]:,}/{tokens[1]:,}\n"]
+             f"tokens in/out: {tok_in:,}/{tok_out:,} (of which thinking: {tok_think:,}){cost}\n"]
     csv_rows = []
     if reading:
         analyze_reading(reading, lines, csv_rows)

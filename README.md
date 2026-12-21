@@ -66,6 +66,8 @@ python -m src.reading --model-id claude-haiku-4-5 --model-key haiku \
 python -m src.analyze_reading --dir results/reading_haiku
 ```
 
+**Gemini:** any model ID starting with `gemini` (for example `gemini-helium`) uses Google's Gemini API, for both this experiment and the chain. Add a repository secret `GEMINI_API_KEY`. Fix the thinking level with `--thinking-level` (`minimal`, `low`, `medium`, `high`, `xhigh`) so runs are comparable; thinking tokens are billed as output and shown in the report.
+
 On GitHub: **Actions → Run Belief Formation (Reading & Writing) → Run workflow**. The report appears in the run's Summary; raw JSONL is under Artifacts.
 
 ## Attribution
