@@ -38,6 +38,8 @@ on:
 
 jobs:
   run:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -92,6 +94,21 @@ jobs:
             python -m src.analyze_reading --dir "$D" > /dev/null
             cat "$D/report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Save results to a branch in this repository
+        if: always()
+        run: |
+          D="results/reading_${{ inputs.model_key }}"
+          [ -d "$D" ] || exit 0
+          [ -f "$D/report.md" ] && cat "$D/report.md"
+          B="results/${{ inputs.model_key }}-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$B"
+          git add -f "$D"
+          git commit -q -m "Results: ${{ inputs.model_id }}, run ${{ github.run_id }}"
+          git push -q origin "$B"
+          echo "Results saved to branch $B"
 
       - name: Upload results
         if: always()
