@@ -14,7 +14,7 @@ on:
       thinking_level:
         description: "Gemini thinking level: minimal, low, medium, high, xhigh (blank = model default)"
         required: false
-        default: "low"
+        default: "medium"
       experiments:
         description: "writing, reading, or both (writing runs first; the 'real' framing needs it)"
         required: true
