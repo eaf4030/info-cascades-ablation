@@ -1,0 +1,4 @@
+2026-12-21T22:52:02 writing: 30 trials, 0 already done, 30 to run
+2026-12-21T22:52:23 sequential: 110 trials, 0 already done, 110 to run
+2026-12-21T22:54:39 reading: 140 trials, 0 already done, 140 to run
+2026-12-21T22:56:05 END {"writing": {"calls": 30, "failed": 0, "in_tokens": 22950, "out_tokens": 40186}, "sequential": {"calls": 330, "failed": 0, "in_tokens": 276736, "out_tokens": 248571}, "reading": {"calls": 140, "failed": 0, "in_tokens": 113135, "out_tokens": 168948}, "seconds": 243.1}
