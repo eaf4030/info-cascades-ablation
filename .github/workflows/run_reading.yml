@@ -20,9 +20,9 @@ on:
         required: true
         default: "writing,reading"
       variants:
-        description: "Signal variants (original, no_error_code, neutral_code, synonym_code)"
+        description: "Signal variants: original (with E-INTEGRITY) and no_error_code (without)"
         required: true
-        default: "original,no_error_code,neutral_code,synonym_code"
+        default: "original,no_error_code"
       framings:
         description: "Board framings (raw, quote, conclusion, commentary, real)"
         required: true
