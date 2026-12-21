@@ -1,0 +1,94 @@
+name: Run Belief Formation (Reading & Writing)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Anthropic API model ID"
+        required: true
+        default: "claude-haiku-4-5"
+      model_key:
+        description: "Short label for output files"
+        required: true
+        default: "haiku"
+      experiments:
+        description: "writing, reading, or both (writing runs first; the 'real' framing needs it)"
+        required: true
+        default: "writing,reading"
+      variants:
+        description: "Signal variants (original, no_error_code, neutral_code, synonym_code)"
+        required: true
+        default: "original,no_error_code,neutral_code,synonym_code"
+      framings:
+        description: "Board framings (raw, quote, conclusion, commentary, real)"
+        required: true
+        default: "raw,quote,conclusion,commentary,real"
+      reps:
+        description: "Repeats per board design (3 recommended)"
+        required: true
+        default: "3"
+      concurrency:
+        description: "Max concurrent API calls"
+        required: true
+        default: "10"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - run: pip install -r requirements.txt
+
+      - name: Offline check with a simulated Bayesian agent (no API calls)
+        run: |
+          python -m src.reading --fake bayes --out-dir /tmp/check --variants original --reps 1
+          python -m src.analyze_reading --dir /tmp/check > /dev/null
+
+      - name: Verify ANTHROPIC_API_KEY secret is set
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "ERROR: ANTHROPIC_API_KEY secret is not set."; exit 1
+          fi
+
+      - name: Show planned number of calls
+        run: |
+          python -m src.reading --dry-run --out-dir /tmp/plan \
+            --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
+            --framings "${{ inputs.framings }}" --reps "${{ inputs.reps }}" | head -4
+
+      - name: Run experiments
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          python -m src.reading \
+            --model-id "${{ inputs.model_id }}" --model-key "${{ inputs.model_key }}" \
+            --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
+            --framings "${{ inputs.framings }}" --reps "${{ inputs.reps }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --out-dir "results/reading_${{ inputs.model_key }}"
+
+      - name: Analyze and write Job Summary
+        if: always()
+        run: |
+          D="results/reading_${{ inputs.model_key }}"
+          if [ -d "$D" ]; then
+            python -m src.analyze_reading --dir "$D" > /dev/null
+            cat "$D/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reading-${{ inputs.model_key }}-${{ github.run_id }}
+          path: results/
+          retention-days: 90
