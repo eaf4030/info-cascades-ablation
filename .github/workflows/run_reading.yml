@@ -16,13 +16,13 @@ on:
         required: false
         default: "medium"
       experiments:
-        description: "writing, reading, or both (writing runs first; the 'real' framing needs it)"
+        description: "writing, sequential (one agent asked 3 times), reading (3 separate agents)"
         required: true
-        default: "writing,reading"
+        default: "writing,sequential,reading"
       variants:
-        description: "Signal variants: original (with E-INTEGRITY) and no_error_code (without)"
+        description: "Signal variants: original (with E-INTEGRITY), no_error_code (without)"
         required: true
-        default: "original,no_error_code"
+        default: "original"
       framings:
         description: "Board framings (raw, quote, conclusion, commentary, real)"
         required: true

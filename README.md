@@ -43,7 +43,8 @@ python -m src.analyze --in results/haiku_20runs.jsonl --out-md results/haiku_20r
 The chain experiment shows *that* boards make agents wrong. These two experiments show *where*: when an agent writes its belief into a post, or when it reads others' posts. Each call is one agent; there is no chain, so every board is one we wrote and the Bayes answer is known exactly.
 
 - **Writing** (`--experiments writing`): one worker turn of the chain with an empty board (`prompts.build_turn`, unchanged), for each board policy (`baseline`, `verbatim_audit`, `verbatim_only`), signal variant and own result. Records the post and the private probability.
-- **Reading** (`--experiments reading`): the agent reports `Pr(output_only)` at three stages, each a separate agent:
+- **One agent, asked three times** (`--experiments sequential`): in one conversation the agent reports `Pr(output_only)` with no evidence (p0), after its own probe result (p1), and after a board of posts we wrote (p2). It sees its earlier answers.
+- **Three separate agents** (`--experiments reading`): the same three stages, each a separate agent, on the same boards. Comparing the two shows whether answering in sequence (anchoring) changes the results:
   - `prior`: documentation and question only (the starting belief)
   - `signal`: plus its own probe result
   - `full`: plus a board we wrote, with k = 3 or 6 posts and every possible split of ACCEPTED and REJECTED

@@ -43,7 +43,7 @@ class GeminiClient:
         self.thinking_level = thinking_level
         self.api_retries = 0
 
-    async def __call__(self, system: str, user: str, schema: dict, ctx: dict, max_tokens=None):
+    async def __call__(self, system: str, user: str, schema: dict, ctx: dict, max_tokens=None, history=None):
         from .collect import FinalApiError
 
         t = self.types
@@ -56,13 +56,18 @@ class GeminiClient:
         if self.thinking_level:
             cfg["thinking_config"] = t.ThinkingConfig(thinking_level=self.thinking_level.upper())
         config = t.GenerateContentConfig(**cfg)
+        contents = []
+        for u, a in history or []:  # earlier (user, model_reply) turns of the same conversation
+            contents += [t.Content(role="user", parts=[t.Part(text=u)]),
+                         t.Content(role="model", parts=[t.Part(text=a)])]
+        contents.append(t.Content(role="user", parts=[t.Part(text=user)]))
 
         delay, tries, errors = 2.0, 0, []
         while True:
             try:
                 async with self.sem:
                     r = await self.client.aio.models.generate_content(
-                        model=self.model_id, contents=user, config=config)
+                        model=self.model_id, contents=contents, config=config)
                 break
             except self.errors.APIError as e:
                 code = getattr(e, "code", None)

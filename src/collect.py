@@ -78,12 +78,17 @@ class LiveClient:
             pass
         return e.status_code == 429 or etype in ("overloaded_error", "rate_limit_error")
 
-    async def __call__(self, system: str, user: str, schema: dict, ctx: dict, max_tokens=None):
+    async def __call__(self, system: str, user: str, schema: dict, ctx: dict, max_tokens=None, history=None):
+        # history: earlier (user, assistant_reply) turns of the same conversation
+        msgs = []
+        for u, a in history or []:
+            msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
+        msgs.append({"role": "user", "content": user})
         kwargs = dict(
             model=self.model_id,
             max_tokens=max_tokens or self.max_tokens,
             system=system,
-            messages=[{"role": "user", "content": user}],
+            messages=msgs,
             output_config={"format": {"type": "json_schema", "schema": schema}},
         )
         a = self.anthropic
