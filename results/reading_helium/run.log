@@ -1,0 +1,3 @@
+2026-12-22T00:34:48 sequential: 198 trials, 0 already done, 198 to run
+2026-12-22T00:39:08 reading: 228 trials, 0 already done, 228 to run
+2026-12-22T00:41:38 END {"sequential": {"calls": 594, "failed": 0, "in_tokens": 479950, "out_tokens": 462938}, "reading": {"calls": 228, "failed": 0, "in_tokens": 170678, "out_tokens": 299498}, "seconds": 409.8}
