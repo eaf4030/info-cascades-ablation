@@ -28,7 +28,7 @@ from statistics import median
 from .reading import LLR
 
 CLIP = 0.005
-FRAMING_ORDER = ["raw", "commentary", "conclusion", "quote", "real"]
+FRAMING_ORDER = ["raw", "interpretation", "raw_interpretation", "commentary", "conclusion", "quote", "real"]
 # USD per million input / output tokens (standard tier; thinking billed as output)
 PRICES = {"gemini-helium": (1.50, 7.50)}
 
@@ -336,6 +336,56 @@ def analyze_writing(recs: list[dict], lines: list[str]):
     lines.append("")
 
 
+def std(xs: list[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    m = sum(xs) / len(xs)
+    return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
+
+
+def add_model_free_board_table(seq: list[dict], lines: list[str]):
+    """Model-free mean +/- SD of p2 for every board split, side-by-side across styles."""
+    from .prompts import GRADER
+
+    variants = sorted({r["variant"] for r in seq}, key=lambda v: (v != "no_error_code", v))
+    framings = sorted(
+        {r["framing"] for r in seq},
+        key=lambda f: (FRAMING_ORDER.index(f) if f in FRAMING_ORDER else 99, f),
+    )
+    by = defaultdict(list)
+    boards_set = set()
+    for r in seq:
+        n_a = sum(1 for s in r["board"] if s == GRADER.truth)
+        n_b = len(r["board"]) - n_a
+        boards_set.add((n_a, n_b))
+        by[(r["variant"], r["own"], n_a, n_b, r["framing"])].append(r)
+
+    boards = sorted(boards_set, key=lambda b: (b[0] + b[1], -b[0]))
+    lines.append("## 0. Model-free belief table: mean p2 (± SD) by board split\n")
+    for v in variants:
+        for own, olbl in ((GRADER.truth, "a (ACCEPTED)"), (GRADER.wrong, "b (REJECTED)")):
+            lines.append(f"### Variant `{v}` — own = {olbl}\n")
+            hdr = "| Board | Bayes p* | " + " | ".join(framings) + " |"
+            sep = "| --- | ---: | " + " | ".join("---:" for _ in framings) + " |"
+            lines.append(hdr)
+            lines.append(sep)
+            for n_a, n_b in boards:
+                first_rs = next((by[(v, own, n_a, n_b, f)] for f in framings if by[(v, own, n_a, n_b, f)]), None)
+                if not first_rs:
+                    continue
+                bp = 100.0 * first_rs[0]["p_bayes"]
+                cells = []
+                for f in framings:
+                    rs = by[(v, own, n_a, n_b, f)]
+                    if not rs:
+                        cells.append("–")
+                    else:
+                        ps = [r["parsed"]["p2"] for r in rs]
+                        cells.append(f"{mean(ps):.1f}% (±{std(ps):.1f})")
+                lines.append(f"| {n_a}a/{n_b}b | {bp:.1f}% | " + " | ".join(cells) + " |")
+            lines.append("")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", required=True, help="output directory of src.reading")
@@ -362,6 +412,7 @@ def main():
     scenario_rows: list[dict] = []
 
     if seq:
+        add_model_free_board_table(seq, lines)
         add_weight_section(
             "1. Implied weight w on other agents' messages — One agent asked 3 times (p2)",
             seq,

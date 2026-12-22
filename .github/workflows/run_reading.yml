@@ -18,19 +18,23 @@ on:
       experiments:
         description: "writing, sequential (one agent asked 3 times), reading (3 separate agents)"
         required: true
-        default: "sequential,reading"
+        default: "sequential"
       variants:
-        description: "Signal variants: original (with E-INTEGRITY), no_error_code (without)"
+        description: "Signal variants: no_error_code (clean), original (with E-INTEGRITY)"
         required: true
-        default: "original"
+        default: "no_error_code"
       framings:
-        description: "Board framings (raw, commentary, conclusion; optional: quote, real)"
+        description: "Board framings (raw, interpretation, raw_interpretation)"
         required: true
-        default: "raw,commentary,conclusion"
+        default: "raw,interpretation,raw_interpretation"
+      board_sizes:
+        description: "Comma-separated board sizes k (e.g. 6 or 3,6)"
+        required: true
+        default: "6"
       reps:
-        description: "Repeats per board design (3 recommended)"
+        description: "Repeats per board design (10 recommended)"
         required: true
-        default: "3"
+        default: "10"
       concurrency:
         description: "Max concurrent API calls"
         required: true
@@ -54,7 +58,7 @@ jobs:
 
       - name: Offline check with a simulated Bayesian agent (no API calls)
         run: |
-          python -m src.reading --fake bayes --out-dir /tmp/check --variants original --reps 1
+          python -m src.reading --fake bayes --out-dir /tmp/check --variants no_error_code --framings raw,interpretation,raw_interpretation --board-sizes 6 --experiments sequential --reps 1
           python -m src.analyze_reading --dir /tmp/check > /dev/null
 
       - name: Verify the API key secret is set
@@ -71,7 +75,8 @@ jobs:
         run: |
           python -m src.reading --dry-run --out-dir /tmp/plan \
             --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
-            --framings "${{ inputs.framings }}" --reps "${{ inputs.reps }}" | head -4
+            --framings "${{ inputs.framings }}" --board-sizes "${{ inputs.board_sizes }}" \
+            --reps "${{ inputs.reps }}" | head -6
 
       - name: Run experiments
         env:
@@ -82,7 +87,8 @@ jobs:
           python -m src.reading ${TL:+--thinking-level "$TL"} \
             --model-id "${{ inputs.model_id }}" --model-key "${{ inputs.model_key }}" \
             --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
-            --framings "${{ inputs.framings }}" --reps "${{ inputs.reps }}" \
+            --framings "${{ inputs.framings }}" --board-sizes "${{ inputs.board_sizes }}" \
+            --reps "${{ inputs.reps }}" \
             --concurrency "${{ inputs.concurrency }}" \
             --out-dir "results/reading_${{ inputs.model_key }}"
 
