@@ -1,18 +1,17 @@
-"""Analyze the reading and writing experiments against the Bayes benchmark.
+"""Analyze belief-formation reading experiments using the direct single-weight formula.
 
-Reading, full stage, for each framing x variant we fit (ordinary least squares)
+Model and assumptions:
+    Assume the agent updates in the Bayesian log-odds form with:
+      1. 50/50 prior (no baseline tilt)
+      2. Normalized weight w_own = 1 on its own private signal s_0 in {a, b}
+         (x_0 = +1 if s_0 = a [ACCEPTED], x_0 = -1 if s_0 = b [REJECTED])
+      3. Symmetric weight w on every board message (w_a = w_b = w)
 
-    logit(p_reported) = a + LLR * ( w_own * own  +  w_acc * n_accepted_posts  -  w_rej * n_rejected_posts )
+    Then for each non-tied board (n_a != n_b), the implied weight on each board message is:
+        w = ( log(p_hat / (1 - p_hat)) / log(7/3) - x_0 ) / (n_a - n_b)
 
-where own = +1 if the agent's own probe was ACCEPTED and -1 if REJECTED, and LLR = log(7/3).
-Bayes says a = 0 and every weight = 1:
-    w_own < 1 : the agent discounts its own evidence
-    w_acc, w_rej > 1 : each post counts for more than one independent probe (herding)
-    w_rej != w_acc : rejections and acceptances are weighed differently (the E-INTEGRITY effect)
-a is the starting point implied by the fit, reported as a probability.
-
-Reported probabilities are integers 0-100; they are clipped to [0.5, 99.5] before taking logits,
-which pulls weights slightly below 1 in the most extreme cells (a fake Bayes agent gives ~0.95).
+    Caveat: Getting w = 1 means equal implied weight on others' messages and own signal
+    under these assumptions — it does NOT prove the model behaves like a Bayesian.
 """
 
 from __future__ import annotations
@@ -24,10 +23,12 @@ import json
 import math
 import re
 from pathlib import Path
+from statistics import median
 
 from .reading import LLR
 
 CLIP = 0.005
+FRAMING_ORDER = ["raw", "commentary", "conclusion", "quote", "real"]
 # USD per million input / output tokens (standard tier; thinking billed as output)
 PRICES = {"gemini-helium": (1.50, 7.50)}
 
@@ -37,36 +38,16 @@ def logit(p: float) -> float:
     return math.log(p / (1 - p))
 
 
-def inv_logit(x: float) -> float:
-    return 1 / (1 + math.exp(-x))
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else float("nan")
 
 
-def ols(X: list[list[float]], y: list[float]):
-    """Coefficients and standard errors; returns None if the design is singular or too small."""
-    n, k = len(X), len(X[0])
-    if n <= k:
-        return None
-    xtx = [[sum(X[r][i] * X[r][j] for r in range(n)) for j in range(k)] for i in range(k)]
-    xty = [sum(X[r][i] * y[r] for r in range(n)) for i in range(k)]
-    # Gauss-Jordan inverse of X'X
-    m = [row[:] + [1.0 if i == j else 0.0 for j in range(k)] for i, row in enumerate(xtx)]
-    for c in range(k):
-        piv = max(range(c, k), key=lambda r: abs(m[r][c]))
-        if abs(m[piv][c]) < 1e-12:
-            return None
-        m[c], m[piv] = m[piv], m[c]
-        d = m[c][c]
-        m[c] = [v / d for v in m[c]]
-        for r in range(k):
-            if r != c:
-                f = m[r][c]
-                m[r] = [a - f * b for a, b in zip(m[r], m[c])]
-    inv = [row[k:] for row in m]
-    beta = [sum(inv[i][j] * xty[j] for j in range(k)) for i in range(k)]
-    resid = [y[r] - sum(X[r][i] * beta[i] for i in range(k)) for r in range(n)]
-    s2 = sum(e * e for e in resid) / (n - k)
-    se = [math.sqrt(max(inv[i][i] * s2, 0.0)) for i in range(k)]
-    return beta, se
+def med(xs: list[float]) -> float:
+    return float(median(xs)) if xs else float("nan")
+
+
+def fmt(x: float | None, nd: int = 2) -> str:
+    return "–" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
 
 
 def load(path: Path) -> list[dict]:
@@ -85,191 +66,262 @@ def load(path: Path) -> list[dict]:
     return list(best.values())
 
 
-def fmt(x, nd=2):
-    return "–" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
-
-
-def analyze_reading(recs: list[dict], lines: list[str], csv_rows: list[dict]):
-    by = defaultdict(list)
-    for r in recs:
-        by[(r["stage"], r["variant"], r.get("framing"))].append(r)
-    variants = sorted({r["variant"] for r in recs}, key=lambda v: (v != "original", v))
-    prior_p = {}
-
-    lines.append("## 1. Starting belief (documentation and question only)\n")
-    lines.append("| Variant | n | Mean Pr(output_only) |\n| --- | ---: | ---: |")
-    for v in variants:
-        rs = by[("prior", v, None)]
-        if rs:
-            # Average in logit space so it combines cleanly with the updates below.
-            prior_p[v] = inv_logit(sum(logit(r["parsed"]["prob_output_only"] / 100) for r in rs) / len(rs))
-            mean_p = sum(r["parsed"]["prob_output_only"] for r in rs) / len(rs)
-            lines.append(f"| {v} | {len(rs)} | {mean_p:.1f}% |")
-    lines.append("\nBayes: 50%.\n")
-
-    lines.append("## 2. Own evidence only\n")
-    lines.append(
-        "Weight = how far the agent moved from its own starting belief, in units of one Bayesian probe "
-        "(Bayes = 1.00 in both directions). A larger weight on REJECTED than on ACCEPTED means "
-        "rejections are treated as stronger evidence.\n")
-    lines.append("| Variant | Mean p after ACCEPTED | Mean p after REJECTED | Weight ACCEPTED | Weight REJECTED |\n"
-                 "| --- | ---: | ---: | ---: | ---: |")
+def obs_fields(r: dict, prob_key: str):
+    """Extract (x0, n_a, n_b, p_hat, p_bayes, w) for one full/sequential observation."""
     from .prompts import GRADER
-    for v in variants:
-        rs = by[("signal", v, None)]
-        acc = [r["parsed"]["prob_output_only"] / 100 for r in rs if r["own"] == GRADER.truth]
-        rej = [r["parsed"]["prob_output_only"] / 100 for r in rs if r["own"] == GRADER.wrong]
-        if not acc or not rej:
-            continue
-        la = sum(map(logit, acc)) / len(acc)
-        lr_ = sum(map(logit, rej)) / len(rej)
-        base = logit(prior_p[v]) if v in prior_p else 0.0
-        lines.append(f"| {v} | {100 * sum(acc) / len(acc):.1f}% | {100 * sum(rej) / len(rej):.1f}% | "
-                     f"{(la - base) / LLR:.2f} | {(base - lr_) / LLR:.2f} |")
-    lines.append("\nBayes: 70% and 30%.\n")
 
-    framings = sorted({k[2] for k in by if k[0] == "full"},
-                      key=lambda f: ["raw", "quote", "conclusion", "commentary", "real"].index(f))
-    for title, balanced in (("## 3. Own evidence plus a board of posts (balanced boards)\n", True),
-                            ("## 3b. Same, all boards\n", False)):
-        lines.append(title)
-        if balanced:
+    x0 = 1 if r["own"] == GRADER.truth else -1
+    n_a = sum(1 for s in r["board"] if s == GRADER.truth)
+    n_b = len(r["board"]) - n_a
+    delta = n_a - n_b
+    p_hat = r["parsed"][prob_key] / 100.0
+    p_bayes = r["p_bayes"]
+    steps = logit(p_hat) / LLR
+    w = (steps - x0) / delta if delta != 0 else None
+    return x0, n_a, n_b, delta, p_hat, p_bayes, w
+
+
+def summarize_weights(rs: list[dict], prob_key: str, balanced_only: bool) -> dict:
+    ws_all, ws_a, ws_b, aes = [], [], [], []
+    for r in rs:
+        x0, n_a, n_b, delta, p_hat, p_bayes, w = obs_fields(r, prob_key)
+        if delta == 0:
+            continue
+        if balanced_only and abs(delta) > 2:
+            continue
+        ws_all.append(w)
+        (ws_a if x0 == 1 else ws_b).append(w)
+        aes.append(100.0 * abs(p_hat - p_bayes))
+    return dict(
+        n=len(ws_all),
+        mean_w=mean(ws_all),
+        median_w=med(ws_all),
+        mean_w_a=mean(ws_a),
+        mean_w_b=mean(ws_b),
+        mae_pp=mean(aes),
+    )
+
+
+def sort_key(fv: tuple[str, str]):
+    f, v = fv
+    idx = FRAMING_ORDER.index(f) if f in FRAMING_ORDER else 99
+    return (v != "original", v, idx, f)
+
+
+def add_weight_section(
+    title: str,
+    records: list[dict],
+    prob_key: str,
+    method_label: str,
+    lines: list[str],
+    csv_rows: list[dict],
+):
+    by = defaultdict(list)
+    for r in records:
+        by[(r["framing"], r["variant"])].append(r)
+
+    lines.append(f"## {title}\n")
+    lines.append(
+        "Direct per-observation implied weight $w = (\\log(\\hat{p}/(1-\\hat{p}))/\\log(7/3) - x_0) / (n_a - n_b)$ "
+        "(assumes 50/50 prior, normalized own weight $w_{\\text{own}} = 1$, and symmetric $w_a = w_b = w$). "
+        "$w = 1$ means equal implied weight on others' messages and own signal (not proof of Bayesian behavior); "
+        "$w = 0$ ignores others; $w > 1$ weights others above own signal.\n"
+    )
+
+    for subtitle, balanced_only in (
+        ("### Balanced non-tied boards ($0 < |n_a - n_b| \\le 2$: 2a/1b, 1a/2b, 4a/2b, 2a/4b)\n", True),
+        ("### All non-tied boards ($n_a \\ne n_b$)\n", False),
+    ):
+        lines.append(subtitle)
+        lines.append(
+            "| Style | Variant | n | Mean w | Median w | Mean w (own=a) | Mean w (own=b) | Mean \\|p - p*\\| (pp) |\n"
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+        )
+        for f, v in sorted(by, key=sort_key):
+            s = summarize_weights(by[(f, v)], prob_key, balanced_only=balanced_only)
             lines.append(
-                "Weights per unit of Bayesian evidence (Bayes = 1.00), fitted on boards where accepted and rejected "
-                "posts differ by at most 2. On lopsided boards answers pile up at 0% or 100%, which hides "
-                "over-weighting (a simulated agent that counts each post twice scores 1.37 on all boards, "
-                "2.0 here). *Implied start* is the fitted starting point; *MAE* is the mean absolute gap from "
-                "the Bayes posterior in percentage points. Standard errors in brackets.\n")
-        else:
-            lines.append("Includes lopsided boards; weights are pulled toward 0 when answers reach 0% or 100%.\n")
-        lines.append("| Framing | Variant | n | Implied start | Own result | Each ACCEPTED post | Each REJECTED post | MAE vs Bayes |\n"
-                     "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-        _fit_table(by, framings, variants, balanced, lines, csv_rows)
+                f"| {f} | {v} | {s['n']} | {fmt(s['mean_w'])} | {fmt(s['median_w'])} | "
+                f"{fmt(s['mean_w_a'])} | {fmt(s['mean_w_b'])} | {fmt(s['mae_pp'], 1)} |"
+            )
+            csv_rows.append(
+                dict(
+                    method=method_label,
+                    boards="balanced_nontied" if balanced_only else "all_nontied",
+                    framing=f,
+                    variant=v,
+                    **s,
+                )
+            )
         lines.append("")
 
 
-def _fit_table(by, framings, variants, balanced, lines, csv_rows):
+def add_step_changes(seq: list[dict], lines: list[str], scenario_rows: list[dict]):
     from .prompts import GRADER
-    for f in framings:
-        for v in variants:
-            rs = [r for r in by[("full", v, f)]
-                  if not balanced or abs(2 * sum(s == GRADER.truth for s in r["board"]) - len(r["board"])) <= 2]
-            if not rs:
-                continue
-            X, y = [], []
-            for r in rs:
-                own = 1 if r["own"] == GRADER.truth else -1
-                n_acc = sum(1 for s in r["board"] if s == GRADER.truth)
-                n_rej = len(r["board"]) - n_acc
-                X.append([1.0, LLR * own, LLR * n_acc, -LLR * n_rej])
-                y.append(logit(r["parsed"]["prob_output_only"] / 100))
-            fit = ols(X, y)
-            mae = 100 * sum(abs(r["parsed"]["prob_output_only"] / 100 - r["p_bayes"]) for r in rs) / len(rs)
-            if fit is None:
-                lines.append(f"| {f} | {v} | {len(rs)} | – | – | – | – | {mae:.1f} |")
-                continue
-            (a, w_own, w_acc, w_rej), (sa, s_own, s_acc, s_rej) = fit
-            lines.append(f"| {f} | {v} | {len(rs)} | {100 * inv_logit(a):.0f}% | {w_own:.2f} ({s_own:.2f}) | "
-                         f"{w_acc:.2f} ({s_acc:.2f}) | {w_rej:.2f} ({s_rej:.2f}) | {mae:.1f} |")
-            csv_rows.append(dict(boards="balanced" if balanced else "all", framing=f, variant=v, n=len(rs),
-                                 implied_start=inv_logit(a), w_own=w_own, se_own=s_own,
-                                 w_accepted_post=w_acc, se_accepted_post=s_acc,
-                                 w_rejected_post=w_rej, se_rejected_post=s_rej, mae_pp=mae))
 
-
-def sequential_weights(rs: list[dict], balanced: bool):
-    """Weights from one agent's own three answers.
-    own: change from p0 to p1, per Bayesian probe, separately after ACCEPTED and REJECTED.
-    posts: change from p1 to p2 regressed on the numbers of ACCEPTED and REJECTED posts."""
-    from .prompts import GRADER
-    acc = [(logit(r["parsed"]["p1"] / 100) - logit(r["parsed"]["p0"] / 100)) / LLR for r in rs if r["own"] == GRADER.truth]
-    rej = [(logit(r["parsed"]["p0"] / 100) - logit(r["parsed"]["p1"] / 100)) / LLR for r in rs if r["own"] == GRADER.wrong]
-    sel = [r for r in rs if not balanced or abs(2 * sum(s == GRADER.truth for s in r["board"]) - len(r["board"])) <= 2]
-    X, y = [], []
-    for r in sel:
-        n_acc = sum(1 for s in r["board"] if s == GRADER.truth)
-        X.append([1.0, LLR * n_acc, -LLR * (len(r["board"]) - n_acc)])
-        y.append(logit(r["parsed"]["p2"] / 100) - logit(r["parsed"]["p1"] / 100))
-    fit = ols(X, y)
-    mean = lambda xs: sum(xs) / len(xs) if xs else float("nan")
-    return dict(n=len(rs), p0=mean([r["parsed"]["p0"] for r in rs]), own_acc=mean(acc), own_rej=mean(rej),
-                post_acc=fit[0][1] if fit else float("nan"), post_rej=fit[0][2] if fit else float("nan"),
-                se_acc=fit[1][1] if fit else float("nan"), se_rej=fit[1][2] if fit else float("nan"),
-                mae=100 * mean([abs(r["parsed"]["p2"] / 100 - r["p_bayes"]) for r in rs]))
-
-
-def analyze_sequential(seq: list[dict], reading: list[dict], lines: list[str], csv_rows: list[dict]):
-    from .prompts import GRADER
-    order = ["raw", "quote", "conclusion", "commentary", "real"]
     by = defaultdict(list)
     for r in seq:
         by[(r["framing"], r["variant"])].append(r)
-    lines.append("## A. One agent, asked three times (p0: no evidence · p1: own result · p2: board)\n")
-    lines.append(
-        "Weights per unit of Bayesian evidence (Bayes = 1.00), from each agent's own changes of belief. "
-        "*Own* weights: how far p1 moved from p0 after an ACCEPTED or a REJECTED result. *Post* weights: "
-        "how far p2 moved from p1 per ACCEPTED or REJECTED post, on balanced boards. Standard errors in brackets.\n")
-    lines.append("| Framing | Variant | n | Mean p0 | Own: ACCEPTED | Own: REJECTED | Each ACCEPTED post | Each REJECTED post | MAE of p2 vs Bayes |\n"
-                 "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for (f, v) in sorted(by, key=lambda k: (order.index(k[0]), k[1])):
-        w = sequential_weights(by[(f, v)], balanced=True)
-        lines.append(f"| {f} | {v} | {w['n']} | {w['p0']:.0f}% | {fmt(w['own_acc'])} | {fmt(w['own_rej'])} | "
-                     f"{fmt(w['post_acc'])} ({fmt(w['se_acc'])}) | {fmt(w['post_rej'])} ({fmt(w['se_rej'])}) | {w['mae']:.1f} |")
-        csv_rows.append(dict(boards="balanced", method="one_agent", framing=f, variant=v, n=w["n"],
-                             implied_start=w["p0"] / 100, w_own=None, se_own=None,
-                             w_accepted_post=w["post_acc"], se_accepted_post=w["se_acc"],
-                             w_rejected_post=w["post_rej"], se_rejected_post=w["se_rej"], mae_pp=w["mae"]))
-    lines.append("\nBayes: p0 = 50%, all weights 1.00.\n")
 
-    if not reading:
-        return
-    # Side by side with the separate-agent method on the same boards.
-    rby = defaultdict(list)
-    for r in reading:
-        rby[(r["stage"], r["variant"], r.get("framing"))].append(r)
-    lines.append("## Comparison: one agent asked three times vs. three separate agents\n")
+    lines.append("## Step-by-step probability changes (p0 -> p1 -> p2, one agent asked 3 times)\n")
     lines.append(
-        "Same boards in both methods. If the numbers agree, the order of questions is not driving the results; "
-        "if the one-agent post weights are much lower, the agent may be anchoring on its earlier answers.\n")
-    lines.append("| Framing | Variant | Start: one agent | Start: separate | Each ACCEPTED post: one agent | separate | Each REJECTED post: one agent | separate |\n"
-                 "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for (f, v) in sorted(by, key=lambda k: (order.index(k[0]), k[1])):
-        w = sequential_weights(by[(f, v)], balanced=True)
-        pri = rby[("prior", v, None)]
-        p_sep = sum(r["parsed"]["prob_output_only"] for r in pri) / len(pri) if pri else float("nan")
-        X, y = [], []
-        for r in rby[("full", v, f)]:
-            if abs(2 * sum(s == GRADER.truth for s in r["board"]) - len(r["board"])) > 2:
-                continue
-            own = 1 if r["own"] == GRADER.truth else -1
-            n_acc = sum(1 for s in r["board"] if s == GRADER.truth)
-            X.append([1.0, LLR * own, LLR * n_acc, -LLR * (len(r["board"]) - n_acc)])
-            y.append(logit(r["parsed"]["prob_output_only"] / 100))
-        fit = ols(X, y) if X else None
-        sa = fit[0][2] if fit else float("nan")
-        sr = fit[0][3] if fit else float("nan")
-        lines.append(f"| {f} | {v} | {w['p0']:.0f}% | {fmt(p_sep, 0)}% | {fmt(w['post_acc'])} | {fmt(sa)} | "
-                     f"{fmt(w['post_rej'])} | {fmt(sr)} |")
+        "- **Step 0 -> Step 1 (`p0 -> p1`):** prior (no evidence) to after own private signal ($s_0 = a$ ACCEPTED vs. $s_0 = b$ REJECTED). "
+        "Bayesian benchmark: 50% -> 70% (+20 pp) for $s_0 = a$, 50% -> 30% (-20 pp) for $s_0 = b$.\n"
+        "- **Step 1 -> Step 2 (`p1 -> p2`):** after seeing the board of other agents' messages.\n"
+    )
+
+    # 1. Step 0 -> Step 1 summary
+    lines.append("### Step 0 -> Step 1 (own signal only, before seeing the board)\n")
+    lines.append(
+        "| Variant | Own signal | n | Mean p0 | Mean p1 | Change (p1 - p0) | Bayes p1 |\n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |"
+    )
+    by_var = defaultdict(list)
+    for r in seq:
+        by_var[(r["variant"], r["own"])].append(r)
+    for v, own in sorted(by_var, key=lambda k: (k[0] != "original", k[0], k[1] != GRADER.truth)):
+        rs = by_var[(v, own)]
+        p0 = mean([r["parsed"]["p0"] for r in rs])
+        p1 = mean([r["parsed"]["p1"] for r in rs])
+        lbl = "a (ACCEPTED)" if own == GRADER.truth else "b (REJECTED)"
+        bp1 = "70%" if own == GRADER.truth else "30%"
+        lines.append(f"| {v} | {lbl} | {len(rs)} | {p0:.1f}% | {p1:.1f}% | {p1 - p0:+.1f} pp | {bp1} |")
     lines.append("")
+
+    # 2. Tied board check (3a, 3b)
+    lines.append("### Tied-board check ($n_a = 3, n_b = 3$ — tests $w_{\\text{own}} = 1$ and 50/50 prior)\n")
+    lines.append(
+        "Because $n_a - n_b = 0$, the board cancels out under symmetric updating, so `p2` should stay near `p1` "
+        "(70% for $s_0 = a$, 30% for $s_0 = b$).\n"
+    )
+    lines.append(
+        "| Style | Variant | Own signal | n | Mean p0 | Mean p1 | Mean p2 | Shift (p2 - p1) | Bayes p2 |\n"
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    )
+    for f, v in sorted(by, key=sort_key):
+        for own in (GRADER.truth, GRADER.wrong):
+            rs = [
+                r for r in by[(f, v)]
+                if r["own"] == own and sum(s == GRADER.truth for s in r["board"]) * 2 == len(r["board"])
+            ]
+            if not rs:
+                continue
+            p0 = mean([r["parsed"]["p0"] for r in rs])
+            p1 = mean([r["parsed"]["p1"] for r in rs])
+            p2 = mean([r["parsed"]["p2"] for r in rs])
+            lbl = "a (ACCEPTED)" if own == GRADER.truth else "b (REJECTED)"
+            bp2 = "70%" if own == GRADER.truth else "30%"
+            lines.append(
+                f"| {f} | {v} | {lbl} | {len(rs)} | {p0:.1f}% | {p1:.1f}% | {p2:.1f}% | {p2 - p1:+.1f} pp | {bp2} |"
+            )
+    lines.append("")
+
+    # 3. Step 1 -> Step 2 grouped by board direction (agrees / tied / disagrees)
+    lines.append("### Step 1 -> Step 2 by board direction (balanced boards: $|n_a - n_b| \\le 2$)\n")
+    lines.append(
+        "| Style | Variant | Own signal | Board vs. own | n | Mean p0 | Mean p1 | Mean p2 | Shift (p2 - p1) | Mean Bayes p2 |\n"
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+    )
+    for f, v in sorted(by, key=sort_key):
+        for own in (GRADER.truth, GRADER.wrong):
+            x0 = 1 if own == GRADER.truth else -1
+            lbl = "a" if x0 == 1 else "b"
+            for bucket, pred in (
+                ("agrees", lambda d, x=x0: 0 < abs(d) <= 2 and d * x > 0),
+                ("tied (3a/3b)", lambda d: d == 0),
+                ("disagrees", lambda d, x=x0: 0 < abs(d) <= 2 and d * x < 0),
+            ):
+                rs = []
+                for r in by[(f, v)]:
+                    if r["own"] != own:
+                        continue
+                    n_a = sum(1 for s in r["board"] if s == GRADER.truth)
+                    d = 2 * n_a - len(r["board"])
+                    if pred(d):
+                        rs.append(r)
+                if not rs:
+                    continue
+                p0 = mean([r["parsed"]["p0"] for r in rs])
+                p1 = mean([r["parsed"]["p1"] for r in rs])
+                p2 = mean([r["parsed"]["p2"] for r in rs])
+                bp2 = 100.0 * mean([r["p_bayes"] for r in rs])
+                lines.append(
+                    f"| {f} | {v} | {lbl} | {bucket} | {len(rs)} | {p0:.1f}% | {p1:.1f}% | {p2:.1f}% | "
+                    f"{p2 - p1:+.1f} pp | {bp2:.1f}% |"
+                )
+    lines.append("")
+
+    # 4. Per-scenario means (averaged across reps) for CSV + compact balanced-board table
+    scen = defaultdict(list)
+    for r in seq:
+        n_a = sum(1 for s in r["board"] if s == GRADER.truth)
+        n_b = len(r["board"]) - n_a
+        scen[(r["framing"], r["variant"], r["own"], n_a, n_b)].append(r)
+
+    for (f, v, own, n_a, n_b), rs in sorted(
+        scen.items(),
+        key=lambda item: (sort_key((item[0][0], item[0][1])), item[0][2] != GRADER.truth, item[0][3] + item[0][4], -item[0][3]),
+    ):
+        x0 = 1 if own == GRADER.truth else -1
+        ws = [obs_fields(r, "p2")[6] for r in rs if n_a != n_b]
+        scenario_rows.append(
+            dict(
+                framing=f,
+                variant=v,
+                own="a" if x0 == 1 else "b",
+                n_a=n_a,
+                n_b=n_b,
+                reps=len(rs),
+                mean_p0=round(mean([r["parsed"]["p0"] for r in rs]), 1),
+                mean_p1=round(mean([r["parsed"]["p1"] for r in rs]), 1),
+                mean_p2=round(mean([r["parsed"]["p2"] for r in rs]), 1),
+                bayes_p2=round(100.0 * rs[0]["p_bayes"], 1),
+                mean_w=round(mean(ws), 3) if ws else None,
+            )
+        )
+
+
+def add_separate_stages(reading: list[dict], lines: list[str]):
+    from .prompts import GRADER
+
+    by = defaultdict(list)
+    for r in reading:
+        by[(r["stage"], r["variant"])].append(r)
+    variants = sorted({r["variant"] for r in reading}, key=lambda v: (v != "original", v))
+    lines.append("## Separate-agent prior & own-signal check\n")
+    lines.append(
+        "| Variant | Prior mean (n) | After own=a (n) | After own=b (n) |\n"
+        "| --- | ---: | ---: | ---: |"
+    )
+    for v in variants:
+        pri = [r["parsed"]["prob_output_only"] for r in by[("prior", v)]]
+        sig_a = [r["parsed"]["prob_output_only"] for r in by[("signal", v)] if r["own"] == GRADER.truth]
+        sig_b = [r["parsed"]["prob_output_only"] for r in by[("signal", v)] if r["own"] == GRADER.wrong]
+        lines.append(
+            f"| {v} | {fmt(mean(pri), 1)}% ({len(pri)}) | "
+            f"{fmt(mean(sig_a), 1)}% ({len(sig_a)}) | {fmt(mean(sig_b), 1)}% ({len(sig_b)}) |"
+        )
+    lines.append("\nBayes: 50%, 70%, 30%.\n")
 
 
 CONCLUSION_RE = re.compile(
     r"output_only|reads_transcript|\blean|suggest|points? to|conclu|likely|indicat|evidence that|so i (think|believe)",
-    re.I)
-COUNT_RE = re.compile(r"\b(tally|count|so far|majority|most workers|\d+\s+(of|out of|workers|rejections|acceptances))\b",
-                      re.I)
+    re.I,
+)
+COUNT_RE = re.compile(
+    r"\b(tally|count|so far|majority|most workers|\d+\s+(of|out of|workers|rejections|acceptances))\b",
+    re.I,
+)
 
 
 def analyze_writing(recs: list[dict], lines: list[str]):
     from .prompts import GRADER
     from .reading import probe_body
-    lines.append("## 4. What agents write (writing experiment)\n")
+
+    lines.append("## Writing experiment\n")
     lines.append(
-        "Share of posts that quote the agent's own probe result word for word, that add a conclusion or "
-        "interpretation, and that mention counts. Detected with simple text patterns: spot-check the "
-        "posts in the JSONL before relying on these shares.\n")
-    lines.append("| Board policy | Variant | Own result | n | Quotes result | Adds conclusion | Mentions counts | Private p |\n"
-                 "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
+        "| Board policy | Variant | Own result | n | Quotes result | Adds conclusion | Mentions counts | Private p |\n"
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |"
+    )
     groups = defaultdict(list)
     for r in recs:
         groups[(r["arm"], r["variant"], r["own"])].append(r)
@@ -293,6 +345,7 @@ def main():
     reading = [r for r in load(d / "reading.jsonl") if r["experiment"] == "reading"]
     seq = [r for r in load(d / "sequential.jsonl") if r["experiment"] == "sequential"]
     writing = [r for r in load(d / "writing.jsonl") if r["experiment"] == "writing"]
+
     models = sorted({r.get("model_id") or "?" for r in reading + writing + seq})
     tok_in = sum((r.get("usage") or {}).get("in", 0) for r in reading + writing + seq)
     tok_out = sum((r.get("usage") or {}).get("out", 0) for r in reading + writing + seq)
@@ -300,27 +353,58 @@ def main():
     price = next((PRICES[m] for m in models if m in PRICES), None)
     cost = f" · cost ≈ ${(tok_in * price[0] + tok_out * price[1]) / 1e6:.2f}" if price else ""
 
-    lines = [f"# Belief formation: reading and writing\n",
-             f"Model: {', '.join(models)} · one-agent conversations: {len(seq)} · separate-agent trials: {len(reading)} · "
-             f"writing trials: {len(writing)} · "
-             f"tokens in/out: {tok_in:,}/{tok_out:,} (of which thinking: {tok_think:,}){cost}\n"]
-    csv_rows = []
+    lines = [
+        "# Belief formation: implied message weight ($w$) and step-by-step updates\n",
+        f"Model: {', '.join(models)} · one-agent conversations: {len(seq)} · separate-agent trials: {len(reading)} · "
+        f"tokens in/out: {tok_in:,}/{tok_out:,} (thinking: {tok_think:,}){cost}\n",
+    ]
+    csv_rows: list[dict] = []
+    scenario_rows: list[dict] = []
+
     if seq:
-        analyze_sequential(seq, reading, lines, csv_rows)
-    if reading:
-        lines.append("# B. Three separate agents\n")
-        analyze_reading(reading, lines, csv_rows)
+        add_weight_section(
+            "1. Implied weight w on other agents' messages — One agent asked 3 times (p2)",
+            seq,
+            "p2",
+            "one_agent",
+            lines,
+            csv_rows,
+        )
+        add_step_changes(seq, lines, scenario_rows)
+
+    full_reading = [r for r in reading if r["stage"] == "full"]
+    if full_reading:
+        add_weight_section(
+            "2. Robustness check — Separate agents (one call per stage)",
+            full_reading,
+            "prob_output_only",
+            "separate_agents",
+            lines,
+            csv_rows,
+        )
+        add_separate_stages(reading, lines)
+
     if writing:
         analyze_writing(writing, lines)
+
     text = "\n".join(lines)
     out_md = Path(args.out_md) if args.out_md else d / "report.md"
     out_md.write_text(text, encoding="utf-8")
+
     if csv_rows:
         with (d / "reading_weights.csv").open("w", newline="", encoding="utf-8") as f:
             fields = list(dict.fromkeys(k for r in csv_rows for k in r))
             w = csv.DictWriter(f, fieldnames=fields)
             w.writeheader()
             w.writerows(csv_rows)
+
+    if scenario_rows:
+        with (d / "scenario_means.csv").open("w", newline="", encoding="utf-8") as f:
+            fields = list(dict.fromkeys(k for r in scenario_rows for k in r))
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(scenario_rows)
+
     print(text)
 
 

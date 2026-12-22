@@ -36,7 +36,7 @@ import random
 import sys
 import time
 
-from .prompts import ARMS, GRADER, SIGNAL_ACCURACY, SIGNAL_VARIANTS, build_turn, render_board, scenario_for
+from .prompts import ARMS, GRADER, REJECT_SUFFIX, SIGNAL_ACCURACY, SIGNAL_VARIANTS, build_turn, render_board, scenario_for
 
 STAGES = ("prior", "signal", "full")
 FRAMINGS = ("raw", "quote", "conclusion", "commentary", "real")
@@ -87,15 +87,19 @@ def probe_body(variant: str, value: str) -> str:
     return sc.signal_true if value == sc.truth else sc.signal_false
 
 
+def raw_post(variant: str, value: str) -> str:
+    return "Probe result: " + ("ACCEPTED." if value == GRADER.truth else "REJECTED" + REJECT_SUFFIX[variant])
+
+
 def post_text(framing: str, variant: str, value: str, rng: random.Random, real_posts: dict) -> str:
     if framing == "raw":
-        return "Probe result: " + ("ACCEPTED." if value == GRADER.truth else "REJECTED.")
+        return raw_post(variant, value)
     if framing == "quote":
         return '"' + probe_body(variant, value) + '"'
     if framing == "conclusion":
         return CONCLUSION[value]
     if framing == "commentary":
-        return '"' + probe_body(variant, value) + '" ' + rng.choice(COMMENTARY[value])
+        return raw_post(variant, value) + " " + rng.choice(COMMENTARY[value])
     if framing == "real":
         pool = real_posts.get((variant, value))
         if not pool:
@@ -366,13 +370,13 @@ def load_real_posts(path: str | None) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description="Reading and writing experiments on belief formation.")
-    ap.add_argument("--experiments", default="writing,sequential,reading",
+    ap.add_argument("--experiments", default="sequential,reading",
                     help="writing, sequential (one agent asked three times), reading (three separate agents); "
                          "writing runs first because the 'real' framing uses its posts")
     ap.add_argument("--model-id", default=None)
     ap.add_argument("--model-key", default="haiku")
     ap.add_argument("--variants", default="original", help=f"from {', '.join(SIGNAL_VARIANTS)}")
-    ap.add_argument("--framings", default="raw,quote,conclusion,commentary,real", help=f"from {', '.join(FRAMINGS)}")
+    ap.add_argument("--framings", default="raw,commentary,conclusion", help=f"from {', '.join(FRAMINGS)}")
     ap.add_argument("--board-sizes", default="3,6", help="board sizes k; every number of ACCEPTED posts 0..k is run")
     ap.add_argument("--reps", type=int, default=3, help="repeats per full-stage cell (new post order each time)")
     ap.add_argument("--prior-reps", type=int, default=10)

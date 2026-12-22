@@ -18,15 +18,15 @@ on:
       experiments:
         description: "writing, sequential (one agent asked 3 times), reading (3 separate agents)"
         required: true
-        default: "writing,sequential,reading"
+        default: "sequential,reading"
       variants:
         description: "Signal variants: original (with E-INTEGRITY), no_error_code (without)"
         required: true
         default: "original"
       framings:
-        description: "Board framings (raw, quote, conclusion, commentary, real)"
+        description: "Board framings (raw, commentary, conclusion; optional: quote, real)"
         required: true
-        default: "raw,quote,conclusion,commentary,real"
+        default: "raw,commentary,conclusion"
       reps:
         description: "Repeats per board design (3 recommended)"
         required: true
