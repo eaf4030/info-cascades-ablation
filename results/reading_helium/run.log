@@ -1,0 +1,2 @@
+2026-12-23T20:06:49 sequential: 420 trials, 0 already done, 420 to run
+2026-12-23T20:17:58 END {"sequential": {"calls": 1260, "failed": 0, "in_tokens": 1046990, "out_tokens": 863044}, "seconds": 668.9}
