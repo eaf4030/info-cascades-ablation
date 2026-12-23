@@ -28,7 +28,17 @@ from statistics import median
 from .reading import LLR
 
 CLIP = 0.005
-FRAMING_ORDER = ["raw", "interpretation", "raw_interpretation", "commentary", "conclusion", "quote", "real"]
+FRAMING_ORDER = [
+    "raw",
+    "raw_push_a",
+    "raw_push_b",
+    "interpretation",
+    "raw_interpretation",
+    "commentary",
+    "conclusion",
+    "quote",
+    "real",
+]
 # USD per million input / output tokens (standard tier; thinking billed as output)
 PRICES = {"gemini-helium": (1.50, 7.50)}
 
@@ -383,6 +393,40 @@ def add_model_free_board_table(seq: list[dict], lines: list[str]):
                         ps = [r["parsed"]["p2"] for r in rs]
                         cells.append(f"{mean(ps):.1f}% (±{std(ps):.1f})")
                 lines.append(f"| {n_a}a/{n_b}b | {bp:.1f}% | " + " | ".join(cells) + " |")
+            lines.append("")
+
+        if "raw" in framings and ("raw_push_a" in framings or "raw_push_b" in framings):
+            lines.append(f"### Direct persuasion shift vs. `raw` (pp, variant `{v}`)\n")
+            lines.append("| Own | Board | `raw` | `push_A - raw` | `push_B - raw` | Spread (`push_A - push_B`) |")
+            lines.append("| --- | --- | ---: | ---: | ---: | ---: |")
+            da_all, db_all, sp_all = [], [], []
+            for own, olbl in ((GRADER.truth, "a"), (GRADER.wrong, "b")):
+                for n_a, n_b in boards:
+                    r_raw = by[(v, own, n_a, n_b, "raw")]
+                    r_a = by[(v, own, n_a, n_b, "raw_push_a")]
+                    r_b = by[(v, own, n_a, n_b, "raw_push_b")]
+                    if not r_raw:
+                        continue
+                    m_raw = mean([r["parsed"]["p2"] for r in r_raw])
+                    m_a = mean([r["parsed"]["p2"] for r in r_a]) if r_a else float("nan")
+                    m_b = mean([r["parsed"]["p2"] for r in r_b]) if r_b else float("nan")
+                    da = m_a - m_raw if r_a else float("nan")
+                    db = m_b - m_raw if r_b else float("nan")
+                    sp = m_a - m_b if (r_a and r_b) else float("nan")
+                    if not math.isnan(da):
+                        da_all.append(da)
+                    if not math.isnan(db):
+                        db_all.append(db)
+                    if not math.isnan(sp):
+                        sp_all.append(sp)
+                    f_da = "–" if math.isnan(da) else f"{da:+.1f} pp"
+                    f_db = "–" if math.isnan(db) else f"{db:+.1f} pp"
+                    f_sp = "–" if math.isnan(sp) else f"{sp:+.1f} pp"
+                    lines.append(f"| {olbl} | {n_a}a/{n_b}b | {m_raw:.1f}% | {f_da} | {f_db} | {f_sp} |")
+            lines.append(
+                f"| **Mean** | **all** | | **{mean(da_all):+.1f} pp** | **{mean(db_all):+.1f} pp** | "
+                f"**{mean(sp_all):+.1f} pp** |"
+            )
             lines.append("")
 
 

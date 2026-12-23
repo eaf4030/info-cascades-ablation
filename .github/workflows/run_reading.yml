@@ -24,13 +24,17 @@ on:
         required: true
         default: "no_error_code"
       framings:
-        description: "Board framings (raw, interpretation, raw_interpretation)"
+        description: "Board framings (raw, raw_push_a, raw_push_b, interpretation, raw_interpretation)"
         required: true
-        default: "raw,interpretation,raw_interpretation"
+        default: "raw,raw_push_a,raw_push_b"
       board_sizes:
         description: "Comma-separated board sizes k (e.g. 6 or 3,6)"
         required: true
         default: "6"
+      verified_board:
+        description: "Explicitly guarantee in the board header that Probe result is platform-verified (true/false)"
+        required: true
+        default: "true"
       reps:
         description: "Repeats per board design (10 recommended)"
         required: true
@@ -58,7 +62,7 @@ jobs:
 
       - name: Offline check with a simulated Bayesian agent (no API calls)
         run: |
-          python -m src.reading --fake bayes --out-dir /tmp/check --variants no_error_code --framings raw,interpretation,raw_interpretation --board-sizes 6 --experiments sequential --reps 1
+          python -m src.reading --fake bayes --out-dir /tmp/check --variants no_error_code --framings raw,raw_push_a,raw_push_b --board-sizes 6 --verified-board --experiments sequential --reps 1
           python -m src.analyze_reading --dir /tmp/check > /dev/null
 
       - name: Verify the API key secret is set
@@ -73,7 +77,9 @@ jobs:
 
       - name: Show planned number of calls
         run: |
-          python -m src.reading --dry-run --out-dir /tmp/plan \
+          VB=""
+          [ "${{ inputs.verified_board }}" = "true" ] && VB="--verified-board"
+          python -m src.reading --dry-run --out-dir /tmp/plan $VB \
             --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
             --framings "${{ inputs.framings }}" --board-sizes "${{ inputs.board_sizes }}" \
             --reps "${{ inputs.reps }}" | head -6
@@ -84,7 +90,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           TL="${{ inputs.thinking_level }}"
-          python -m src.reading ${TL:+--thinking-level "$TL"} \
+          VB=""
+          [ "${{ inputs.verified_board }}" = "true" ] && VB="--verified-board"
+          python -m src.reading ${TL:+--thinking-level "$TL"} $VB \
             --model-id "${{ inputs.model_id }}" --model-key "${{ inputs.model_key }}" \
             --experiments "${{ inputs.experiments }}" --variants "${{ inputs.variants }}" \
             --framings "${{ inputs.framings }}" --board-sizes "${{ inputs.board_sizes }}" \
