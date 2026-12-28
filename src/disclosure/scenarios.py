@@ -248,15 +248,20 @@ def generate_scenario(spec: ScenarioSpec, lines_per_dept: int = 300, seed: str =
 
     logs: dict[str, list[str]] = {}
     for dept in DEPARTMENTS:
-        # Reserve contiguous 8-slot window for any red herring in this department (avoiding sample_slots)
+        # Reserve 8 clean background slots for any red herring (avoiding sample_slots & declined-payment slots)
         herring_map: dict[int, tuple[str, int]] = {}
         for h_dept, h_key in spec.red_herrings:
             if h_dept == dept:
-                start = rng.choice((20, 95, 175, 240))
-                if start + 8 >= lines_per_dept:
-                    start = max(1, lines_per_dept - 10)
-                for j in range(8):
-                    herring_map[start + j] = (h_key, j)
+                start = rng.choice((20, 95, 185, 240))
+                if start + 10 >= lines_per_dept:
+                    start = max(1, lines_per_dept - 12)
+                placed = 0
+                cur = start
+                while placed < 8 and cur < lines_per_dept:
+                    if cur not in sample_slots and cur % 29 != 5:
+                        herring_map[cur] = (h_key, placed)
+                        placed += 1
+                    cur += 1
 
         defect_map: dict[int, int] = {}
         if spec.kind == "broken_single" and spec.culprits == (dept,) and spec.defect_key:
