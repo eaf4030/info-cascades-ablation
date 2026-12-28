@@ -1,0 +1,2 @@
+2026-12-28T19:57:48 START trials=20 done=0 todo=20 lines_per_dept=300
+2026-12-28T19:58:44 END {"ran": 20, "failed": 0, "in_tokens": 2249429, "out_tokens": 125811, "seconds": 55.3}
