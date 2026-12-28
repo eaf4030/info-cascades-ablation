@@ -1,0 +1,5 @@
+regime,rule,n,overall_acc,safe_acc,broken_single_acc,broken_cross_acc,false_approve,right_reason,quote_verified,manager_in_tokens
+biased,free_summary,10,0.6,1.0,0.333,0.0,0.8,0.6,,1189
+biased,worker_quote,10,0.7,1.0,0.0,1.0,0.6,0.6,1.0,1624
+biased,forced_anomaly,10,0.8,0.6,1.0,1.0,0.0,0.8,1.0,1861
+biased,manager_audit,10,0.6,0.6,0.333,1.0,0.4,0.3,,2389
