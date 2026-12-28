@@ -28,9 +28,9 @@ on:
         required: true
         default: "all"
       lines_per_dept:
-        description: "Raw log lines per department (default 600 -> 3,000 total)"
+        description: "Raw log lines per department (default 300 -> 1,500 total, ~110k tokens)"
         required: true
-        default: "600"
+        default: "300"
       reps:
         description: "Repeats per cell"
         required: true
