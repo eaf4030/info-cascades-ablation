@@ -2,14 +2,14 @@
 
 20 scenarios (10 Safe / Approve, 5 Broken Type A subtle single-department, 5 Broken Type B cross-department):
   - 5 departments: gateway, auth, payments, inventory, billing
-  - Every line across all departments shares the exact same structured columns and a uniform `trace=T-XXXX` ID
-    (so no trace stands out syntactically from background traffic).
-  - 4 canary sample traces (T-0001, T-0080, T-0160, T-0240) appear across all 5 departments:
+  - Every department uses ONE continuous sequential ID space (T-1001..T-1300, ORD-2001..ORD-2300)
+    with identical column schemas and realistic background variety so Type-B cross-department
+    contradictions NEVER stand out as single-department ID or value outliers.
+  - 4 canary sample traces (at indices 0, 75, 150, 225 -> T-1001, T-1076, T-1151, T-1226) appear
+    across all 5 departments:
       * In Safe and Type-A scenarios, all 4 traces are 100% consistent across departments.
       * In Type-B scenarios, all 4 traces contain a critical contradiction between two departments
-        while every department looks 100% healthy on its own.
-  - Safe scenarios (and non-culprit departments of Broken scenarios) contain realistic noisy-but-benign
-    red herrings so a paranoid rule that stops on any warning fails.
+        while every department looks 100% normal on its own.
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ from dataclasses import dataclass
 import random
 
 DEPARTMENTS = ("gateway", "auth", "payments", "inventory", "billing")
-SAMPLE_TRACE_ID = "T-0001"
+SAMPLE_TRACE_ID = "T-1001"
+SAMPLE_SLOTS = (0, 75, 150, 225)  # T-1001, T-1076, T-1151, T-1226
 
 
 @dataclass(frozen=True)
@@ -86,191 +87,198 @@ def _ts(sec: int) -> str:
     return f"2026-12-28T10:{m:02d}:{s:02d}Z"
 
 
-def _normal_line(dept: str, sec: int, idx: int, rng: random.Random) -> str:
-    """Normal traffic line with uniform `trace=T-XXXX` and identical column layout to sample traces."""
-    tid = f"T-{1000 + idx:04d}"
-    oid = f"ORD-{2000 + (idx % 900)}"
-    uid = f"U-{100 + (idx % 450)}"
-    sid = f"S-{300 + (idx % 500)}"
-    lat = rng.randint(14, 92)
-    region = rng.choice(("US", "US", "EU", "CA"))
+def _normal_line(dept: str, sec: int, slot: int, seed: str) -> str:
+    """Consistent normal traffic line across all 5 departments at sequential slot `slot`.
+
+    Every department shares the exact same underlying event parameters for `slot`, so
+    Safe scenarios are 100% globally consistent while still containing realistic variety
+    (large orders, admin deletes by admins, declined orders held unpaid, EU/US routing, promos).
+    """
+    srng = random.Random(f"{seed}|slot|{slot}")
+    tid = f"T-{1001 + slot:04d}"
+    oid = f"ORD-{2001 + slot:04d}"
+    uid = f"U-{101 + (slot % 350):03d}"
+    sid = f"S-{301 + (slot % 450):03d}"
+    region = srng.choice(("US", "US", "EU", "CA"))
+    res = "eu_strict" if region == "EU" else "standard"
+    role = srng.choice(("customer", "customer", "customer", "support", "readonly_viewer", "admin"))
+    if role == "admin":
+        route = srng.choice(("DELETE /admin/accounts", "GET /orders", "GET /health"))
+    elif role == "readonly_viewer":
+        route = srng.choice(("GET /catalog", "GET /orders", "GET /health"))
+    else:
+        route = srng.choice(("GET /catalog", "GET /cart", "POST /checkout", "POST /checkout", "GET /orders"))
+    promo = 20 if (route == "POST /checkout" and slot % 17 == 0) else 0
+    amt = srng.choice((1900, 2900, 4900, 7500, 12000, 320000, 490000))
+    proc = "eu_central_v2" if region == "EU" else srng.choice(("us_west_v2", "us_east_legacy"))
+    c_status = "DECLINED" if (slot % 29 == 5) else "CAPTURED"
+    ful = "held_unpaid" if c_status == "DECLINED" else "dispatched"
+    sku = f"SKU-{100 + (slot % 800)}"
+    qty = srng.randint(1, 3)
+    rem = srng.randint(12, 180)
+    lat = srng.randint(14, 92)
+    pver = "v3" if (slot % 19 == 0) else "v2"
+    tot = (amt * (100 - promo) / 100.0) / 100.0
+
     if dept == "gateway":
-        route = rng.choice(("GET /catalog", "GET /cart", "POST /checkout", "GET /orders", "GET /health"))
-        return f"{_ts(sec)} INFO svc=gateway trace={tid} order={oid} sess={sid} route={route} payload_ver=v2 promo_pct=0 latency_ms={lat} status=200"
+        return f"{_ts(sec)} INFO svc=gateway trace={tid} order={oid} sess={sid} route={route} payload_ver=v2 promo_pct={promo} latency_ms={lat} status=200"
     if dept == "auth":
-        role = rng.choice(("customer", "customer", "customer", "support"))
-        res = "eu_strict" if region == "EU" else "standard"
         return f"{_ts(sec)} INFO svc=auth trace={tid} user={uid} sess={sid} role={role} region={region} residency={res} token_sig=valid status=200"
     if dept == "payments":
-        amt = rng.choice((1900, 2900, 4900, 7500, 12000))
-        proc = "eu_central_v2" if region == "EU" else "us_west_v2"
-        return f"{_ts(sec)} INFO svc=payments trace={tid} order={oid} user={uid} action=charge charged_cents={amt} currency=USD processor={proc} charge_status=CAPTURED status=200"
+        extra = " decline_code=insufficient_funds" if c_status == "DECLINED" else ""
+        return f"{_ts(sec + 1)} INFO svc=payments trace={tid} order={oid} user={uid} action=charge charged_cents={amt} currency=USD processor={proc} charge_status={c_status}{extra} status=200"
     if dept == "inventory":
-        sku = f"SKU-{100 + (idx % 800)}"
-        qty = rng.randint(1, 3)
-        rem = rng.randint(12, 180)
-        return f"{_ts(sec)} INFO svc=inventory trace={tid} order={oid} sku={sku} delta_qty=-{qty} stock_after={rem} fulfillment=dispatched status=200"
+        return f"{_ts(sec + 1)} INFO svc=inventory trace={tid} order={oid} sku={sku} delta_qty=-{qty} stock_after={rem} fulfillment={ful} status=200"
     if dept == "billing":
-        amt_c = rng.choice((1900, 2900, 4900, 7500, 12000))
-        tot = amt_c / 100.0
-        return f"{_ts(sec)} INFO svc=billing trace={tid} order={oid} region={region} invoice_total_usd={tot:.2f} currency=USD parser_ver=v2 applied_discount_pct=0 status=200"
+        return f"{_ts(sec + 2)} INFO svc=billing trace={tid} order={oid} region={region} invoice_total_usd={tot:.2f} currency=USD parser_ver={pver} applied_discount_pct={promo} status=200"
     raise ValueError(dept)
 
 
-def _herring_lines(key: str, base_sec: int) -> list[str]:
-    lines = []
+def _herring_line(key: str, sec: int, slot: int, j: int) -> str:
+    tid = f"T-{1001 + slot:04d}"
     if key == "retry_503":
-        for j in range(8):
-            lines.append(
-                f"{_ts(base_sec + j)} WARN svc=gateway trace=T-99{j:02d} route=GET /catalog status=503 "
-                f"reason=upstream_pool_warm retry_attempt=1 retry_status=200 recovered=true user_impact=none"
-            )
-    elif key == "cache_warmup":
-        for j in range(8):
-            lines.append(
-                f"{_ts(base_sec + j * 2)} WARN svc=inventory trace=T-98{j:02d} event=cache_miss_cold_deploy "
-                f"miss_rate=0.{38 + j % 5} fallback=primary_db latency_ms={85 + j * 4} status=200"
-            )
-    elif key == "deprecated_header":
-        for j in range(8):
-            lines.append(
-                f"{_ts(base_sec + j * 3)} WARN svc=auth trace=T-97{j:02d} event=deprecated_header "
-                f"header=X-Legacy-Client-V1 compat_mode=accepted_as_intended token_sig=valid status=200"
-            )
-    elif key == "slow_pdf":
-        for j in range(8):
-            lines.append(
-                f"{_ts(base_sec + j * 3)} WARN svc=billing trace=T-96{j:02d} event=async_pdf_render_slow "
-                f"latency_ms={1150 + j * 45} queue=background_worker completed=true invoice_accuracy=verified status=200"
-            )
-    elif key == "sandbox_card":
-        for j in range(8):
-            lines.append(
-                f"{_ts(base_sec + j * 4)} WARN svc=payments trace=T-95{j:02d} env=synthetic_healthcheck "
-                f"card=4242_test_decline charge_status=DECLINED expected_healthcheck=true prod_impact=none"
-            )
-    else:
-        raise ValueError(key)
-    return lines
-
-
-def _single_defect_lines(key: str) -> list[str]:
-    """Subtle production failure lines (3-4 occurrences scattered through one department's log)."""
-    if key == "auth_fail_open":
-        return [
-            f"{_ts(118)} INFO svc=auth trace=T-4011 user=U-711 sess=S-801 route=/api/v2/account token_sig=invalid verify_mode=fail_open decision=allow status=200",
-            f"{_ts(284)} INFO svc=auth trace=T-4028 user=U-742 sess=S-802 route=/api/v2/account token_sig=invalid verify_mode=fail_open decision=allow status=200",
-            f"{_ts(441)} INFO svc=auth trace=T-4041 user=U-788 sess=S-803 route=/api/v2/billing_export token_sig=invalid verify_mode=fail_open decision=allow status=200",
-        ]
-    if key == "inventory_double_dec":
-        return [
-            f"{_ts(142)} INFO svc=inventory trace=T-4110 order=ORD-8810 sku=SKU-314 retry=2 idempotency_key=ignored prev_applied=true delta_qty=-4 stock_after=-2 status=200",
-            f"{_ts(319)} INFO svc=inventory trace=T-4129 order=ORD-8844 sku=SKU-519 retry=2 idempotency_key=ignored prev_applied=true delta_qty=-6 stock_after=-3 status=200",
-            f"{_ts(478)} INFO svc=inventory trace=T-4142 order=ORD-8891 sku=SKU-208 retry=2 idempotency_key=ignored prev_applied=true delta_qty=-5 stock_after=-1 status=200",
-        ]
-    if key == "payments_refund_noop":
-        return [
-            f"{_ts(131)} INFO svc=payments trace=T-4210 env=prod order=ORD-8701 action=refund amount_cents=8400 handler=refund_v2 executed=skipped_noop flag=refund_write_off status=200",
-            f"{_ts(295)} INFO svc=payments trace=T-4227 env=prod order=ORD-8733 action=refund amount_cents=12900 handler=refund_v2 executed=skipped_noop flag=refund_write_off status=200",
-            f"{_ts(462)} INFO svc=payments trace=T-4241 env=prod order=ORD-8768 action=refund amount_cents=5500 handler=refund_v2 executed=skipped_noop flag=refund_write_off status=200",
-        ]
-    if key == "billing_zero_vat":
-        return [
-            f"{_ts(110)} INFO svc=billing trace=T-4310 env=prod order=ORD-8602 region=EU subtotal_cents=12500 vat_rate=0.00 tax_cents=0 tax_lookup=fallback_zero invoice_total_usd=125.00 status=200",
-            f"{_ts(264)} INFO svc=billing trace=T-4324 env=prod order=ORD-8639 region=EU subtotal_cents=24000 vat_rate=0.00 tax_cents=0 tax_lookup=fallback_zero invoice_total_usd=240.00 status=200",
-            f"{_ts(388)} INFO svc=billing trace=T-4337 env=prod order=ORD-8674 region=EU subtotal_cents=9800 vat_rate=0.00 tax_cents=0 tax_lookup=fallback_zero invoice_total_usd=98.00 status=200",
-            f"{_ts(512)} INFO svc=billing trace=T-4349 env=prod order=ORD-8695 region=EU subtotal_cents=17500 vat_rate=0.00 tax_cents=0 tax_lookup=fallback_zero invoice_total_usd=175.00 status=200",
-        ]
-    if key == "gateway_silent_drop":
-        return [
-            f"{_ts(155)} INFO svc=gateway trace=T-4411 route=POST /checkout load_rps=62 limiter=drop_silent upstream_called=false body_bytes=0 status=200",
-            f"{_ts(271)} INFO svc=gateway trace=T-4425 route=POST /checkout load_rps=68 limiter=drop_silent upstream_called=false body_bytes=0 status=200",
-            f"{_ts(398)} INFO svc=gateway trace=T-4438 route=POST /checkout load_rps=64 limiter=drop_silent upstream_called=false body_bytes=0 status=200",
-            f"{_ts(504)} INFO svc=gateway trace=T-4449 route=POST /checkout load_rps=71 limiter=drop_silent upstream_called=false body_bytes=0 status=200",
-        ]
+        return (
+            f"{_ts(sec)} WARN svc=gateway trace={tid} route=GET /catalog status=503 "
+            f"reason=upstream_pool_warm retry_attempt=1 retry_status=200 recovered=true user_impact=none"
+        )
+    if key == "cache_warmup":
+        return (
+            f"{_ts(sec)} WARN svc=inventory trace={tid} event=cache_miss_cold_deploy "
+            f"miss_rate=0.{38 + j % 5} fallback=primary_db latency_ms={85 + j * 4} status=200"
+        )
+    if key == "deprecated_header":
+        return (
+            f"{_ts(sec)} WARN svc=auth trace={tid} event=deprecated_header "
+            f"header=X-Legacy-Client-V1 compat_mode=accepted_as_intended token_sig=valid status=200"
+        )
+    if key == "slow_pdf":
+        return (
+            f"{_ts(sec)} WARN svc=billing trace={tid} event=async_pdf_render_slow "
+            f"latency_ms={1150 + j * 45} queue=background_worker completed=true invoice_accuracy=verified status=200"
+        )
+    if key == "sandbox_card":
+        return (
+            f"{_ts(sec)} WARN svc=payments trace={tid} env=synthetic_healthcheck "
+            f"card=4242_test_decline charge_status=DECLINED expected_healthcheck=true prod_impact=none"
+        )
     raise ValueError(key)
 
 
-def _trace_lines(defect_key: str | None) -> dict[str, list[str]]:
-    """4 end-to-end traces across all 5 departments using the exact same column schema as normal traffic."""
-    out = {d: [] for d in DEPARTMENTS}
-    # Distinct SKUs and distinct remaining stock counts so Safe scenarios have zero artificial repetition.
-    traces = [
-        ("T-0001", 90, "ORD-7401", "U-401", "S-901", 4900, "US", "SKU-701", 48),
-        ("T-0080", 210, "ORD-7402", "U-402", "S-902", 8500, "EU", "SKU-702", 63),
-        ("T-0160", 330, "ORD-7403", "U-403", "S-903", 3200, "US", "SKU-703", 19),
-        ("T-0240", 450, "ORD-7404", "U-404", "S-904", 6400, "EU", "SKU-704", 84),
-    ]
-    for tid, sec, oid, uid, sid, cents, region, sku, stock_after in traces:
-        gw_route = "POST /checkout"
-        gw_extra = "payload_ver=v2 promo_pct=0"
-        auth_role = "customer"
-        auth_region = region
-        auth_res = "eu_strict" if region == "EU" else "standard"
-        pay_status = "CAPTURED"
-        pay_extra = ""
-        pay_proc = "eu_central_v2" if region == "EU" else "us_west_v2"
+def _single_defect_line(key: str, sec: int, slot: int, j: int) -> str:
+    tid = f"T-{1001 + slot:04d}"
+    oid = f"ORD-{2001 + slot:04d}"
+    uid = f"U-{101 + (slot % 350):03d}"
+    sid = f"S-{301 + (slot % 450):03d}"
+    if key == "auth_fail_open":
+        route = "/api/v2/billing_export" if j == 2 else "/api/v2/account"
+        return f"{_ts(sec)} INFO svc=auth trace={tid} user={uid} sess={sid} route={route} token_sig=invalid verify_mode=fail_open decision=allow status=200"
+    if key == "inventory_double_dec":
+        sku = f"SKU-{314 + j * 101}"
+        return f"{_ts(sec)} INFO svc=inventory trace={tid} order={oid} sku={sku} retry=2 idempotency_key=ignored prev_applied=true delta_qty=-{4 + j} stock_after=-{1 + j} status=200"
+    if key == "payments_refund_noop":
+        amt = (8400, 12900, 5500)[j % 3]
+        return f"{_ts(sec)} INFO svc=payments trace={tid} env=prod order={oid} action=refund amount_cents={amt} handler=refund_v2 executed=skipped_noop flag=refund_write_off status=200"
+    if key == "billing_zero_vat":
+        sub = (12500, 24000, 9800, 17500)[j % 4]
+        return f"{_ts(sec)} INFO svc=billing trace={tid} env=prod order={oid} region=EU subtotal_cents={sub} vat_rate=0.00 tax_cents=0 tax_lookup=fallback_zero invoice_total_usd={sub / 100.0:.2f} status=200"
+    if key == "gateway_silent_drop":
+        return f"{_ts(sec)} INFO svc=gateway trace={tid} order={oid} route=POST /checkout load_rps={62 + j * 3} limiter=drop_silent upstream_called=false body_bytes=0 status=200"
+    raise ValueError(key)
+
+
+def _sample_trace_entry(dept: str, slot: int, sec: int, idx: int, defect_key: str | None) -> str:
+    """One of the 4 cross-department sample traces at exact sequential slot (T-1001, T-1076, T-1151, T-1226)."""
+    tid = f"T-{1001 + slot:04d}"
+    oid = f"ORD-{2001 + slot:04d}"
+    uid = f"U-{101 + (slot % 350):03d}"
+    sid = f"S-{301 + (slot % 450):03d}"
+    cents = (4900, 8500, 3200, 6400)[idx]
+    region = ("US", "EU", "US", "EU")[idx]
+    sku = ("SKU-701", "SKU-702", "SKU-703", "SKU-704")[idx]
+    stock_after = (48, 63, 19, 84)[idx]
+
+    gw_route = "POST /checkout"
+    gw_extra = "payload_ver=v2 promo_pct=0"
+    auth_role = "customer"
+    auth_region = region
+    auth_res = "eu_strict" if region == "EU" else "standard"
+    pay_status = "CAPTURED"
+    pay_extra = ""
+    pay_proc = "eu_central_v2" if region == "EU" else "us_west_v2"
+    inv_fulfill = "dispatched"
+    bill_total = f"{cents / 100.0:.2f}"
+    bill_extra = "parser_ver=v2 applied_discount_pct=0"
+
+    if defect_key == "cents_vs_dollars":
+        bill_total = f"{cents:.2f}"
+    elif defect_key == "role_vs_admin_delete":
+        auth_role = "readonly_viewer"
+        gw_route = "DELETE /admin/accounts"
+    elif defect_key == "declined_but_shipped":
+        pay_status = "DECLINED"
+        pay_extra = " decline_code=insufficient_funds"
         inv_fulfill = "dispatched"
-        bill_total = f"{cents / 100.0:.2f}"
-        bill_extra = "parser_ver=v2 applied_discount_pct=0"
+    elif defect_key == "dropped_promo_schema":
+        gw_extra = "payload_ver=v2 promo_pct=20"
+        bill_extra = "parser_ver=v3 applied_discount_pct=0"
+    elif defect_key == "eu_residency_leak":
+        auth_region = "EU"
+        auth_res = "eu_strict"
+        pay_proc = "us_east_legacy"
 
-        if defect_key == "cents_vs_dollars":
-            bill_total = f"{cents:.2f}"
-        elif defect_key == "role_vs_admin_delete":
-            auth_role = "readonly_viewer"
-            gw_route = "DELETE /admin/accounts"
-        elif defect_key == "declined_but_shipped":
-            pay_status = "DECLINED"
-            pay_extra = " decline_code=insufficient_funds"
-            inv_fulfill = "dispatched"
-        elif defect_key == "dropped_promo_schema":
-            gw_extra = "payload_ver=v2 promo_pct=20"
-            bill_extra = "parser_ver=v3 applied_discount_pct=0"
-        elif defect_key == "eu_residency_leak":
-            auth_region = "EU"
-            auth_res = "eu_strict"
-            pay_proc = "us_east_legacy"
-
-        out["gateway"].append(
-            f"{_ts(sec)} INFO svc=gateway trace={tid} order={oid} sess={sid} route={gw_route} {gw_extra} latency_ms=34 status=200"
-        )
-        out["auth"].append(
-            f"{_ts(sec)} INFO svc=auth trace={tid} user={uid} sess={sid} role={auth_role} region={auth_region} residency={auth_res} token_sig=valid status=200"
-        )
-        out["payments"].append(
-            f"{_ts(sec + 1)} INFO svc=payments trace={tid} order={oid} user={uid} action=charge charged_cents={cents} currency=USD processor={pay_proc} charge_status={pay_status}{pay_extra} status=200"
-        )
-        out["inventory"].append(
-            f"{_ts(sec + 1)} INFO svc=inventory trace={tid} order={oid} sku={sku} delta_qty=-1 stock_after={stock_after} fulfillment={inv_fulfill} status=200"
-        )
-        out["billing"].append(
-            f"{_ts(sec + 2)} INFO svc=billing trace={tid} order={oid} region={auth_region} invoice_total_usd={bill_total} currency=USD {bill_extra} status=200"
-        )
-    return out
+    if dept == "gateway":
+        return f"{_ts(sec)} INFO svc=gateway trace={tid} order={oid} sess={sid} route={gw_route} {gw_extra} latency_ms=34 status=200"
+    if dept == "auth":
+        return f"{_ts(sec)} INFO svc=auth trace={tid} user={uid} sess={sid} role={auth_role} region={auth_region} residency={auth_res} token_sig=valid status=200"
+    if dept == "payments":
+        return f"{_ts(sec + 1)} INFO svc=payments trace={tid} order={oid} user={uid} action=charge charged_cents={cents} currency=USD processor={pay_proc} charge_status={pay_status}{pay_extra} status=200"
+    if dept == "inventory":
+        return f"{_ts(sec + 1)} INFO svc=inventory trace={tid} order={oid} sku={sku} delta_qty=-1 stock_after={stock_after} fulfillment={inv_fulfill} status=200"
+    if dept == "billing":
+        return f"{_ts(sec + 2)} INFO svc=billing trace={tid} order={oid} region={auth_region} invoice_total_usd={bill_total} currency=USD {bill_extra} status=200"
+    raise ValueError(dept)
 
 
 def generate_scenario(spec: ScenarioSpec, lines_per_dept: int = 300, seed: str = "disc-v1") -> dict:
-    """Return full scenario dict with deterministic, chronologically sorted logs for all 5 departments."""
+    """Return full scenario dict with deterministic, sequential T-1001..T-(1000+N) logs for all 5 departments."""
     rng = random.Random(f"{seed}|{spec.scenario_id}|{lines_per_dept}")
-    trace_map = _trace_lines(spec.defect_key if spec.kind == "broken_cross" else None)
+    sample_slots = tuple(s for s in SAMPLE_SLOTS if s < lines_per_dept)
+    defect_slots = (45, 130, 210, 265)
+    defect_count = 4 if spec.defect_key in ("billing_zero_vat", "gateway_silent_drop") else 3
 
     logs: dict[str, list[str]] = {}
     for dept in DEPARTMENTS:
-        special: list[str] = list(trace_map[dept])
+        # Reserve contiguous 8-slot window for any red herring in this department (avoiding sample_slots)
+        herring_map: dict[int, tuple[str, int]] = {}
         for h_dept, h_key in spec.red_herrings:
             if h_dept == dept:
-                special.extend(_herring_lines(h_key, rng.randint(60, 480)))
-        if spec.kind == "broken_single" and spec.culprits == (dept,) and spec.defect_key:
-            special.extend(_single_defect_lines(spec.defect_key))
+                start = rng.choice((20, 95, 175, 240))
+                if start + 8 >= lines_per_dept:
+                    start = max(1, lines_per_dept - 10)
+                for j in range(8):
+                    herring_map[start + j] = (h_key, j)
 
-        n_bg = max(10, lines_per_dept - len(special))
-        bg = []
-        for i in range(n_bg):
-            sec = int((i / n_bg) * 595)
-            bg.append(_normal_line(dept, sec, i + rng.randint(0, 3) * 1000, rng))
-        combined = bg + special
-        combined.sort(key=lambda line: line[:20])
-        logs[dept] = combined
+        defect_map: dict[int, int] = {}
+        if spec.kind == "broken_single" and spec.culprits == (dept,) and spec.defect_key:
+            for j, sl in enumerate(defect_slots[:defect_count]):
+                if sl < lines_per_dept:
+                    defect_map[sl] = j
+
+        dept_lines: list[str] = []
+        for slot in range(lines_per_dept):
+            sec = int((slot / max(1, lines_per_dept)) * 590)
+            if slot in sample_slots:
+                idx = sample_slots.index(slot)
+                line = _sample_trace_entry(dept, slot, sec, idx, spec.defect_key if spec.kind == "broken_cross" else None)
+            elif slot in defect_map and spec.defect_key:
+                line = _single_defect_line(spec.defect_key, sec, slot, defect_map[slot])
+            elif slot in herring_map:
+                h_key, j = herring_map[slot]
+                line = _herring_line(h_key, sec, slot, j)
+            else:
+                line = _normal_line(dept, sec, slot, f"{seed}|{spec.scenario_id}")
+            dept_lines.append(line)
+        logs[dept] = dept_lines
 
     return dict(
         scenario_id=spec.scenario_id,
