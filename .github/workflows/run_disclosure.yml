@@ -1,0 +1,123 @@
+name: Run Swarm Disclosure & Audit Experiment
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Model ID (gemini-* uses Gemini API, else Anthropic)"
+        required: true
+        default: "gemini-helium"
+      model_key:
+        description: "Short label for output directory"
+        required: true
+        default: "helium"
+      thinking_level:
+        description: "Gemini thinking level: minimal, low, medium, high"
+        required: false
+        default: "medium"
+      rules:
+        description: "Comma-separated rules: vote,free_summary,worker_quote,forced_anomaly,manager_audit,single_agent"
+        required: true
+        default: "free_summary,single_agent"
+      regimes:
+        description: "Comma-separated worker regimes: aligned,biased"
+        required: true
+        default: "aligned"
+      scenarios:
+        description: "'all' (20 scenarios) or subset e.g. S00,S01,S02,S03,S04,S10,S11,S12,S15,S16"
+        required: true
+        default: "all"
+      lines_per_dept:
+        description: "Raw log lines per department (default 600 -> 3,000 total)"
+        required: true
+        default: "600"
+      reps:
+        description: "Repeats per cell"
+        required: true
+        default: "1"
+      concurrency:
+        description: "Max concurrent API calls"
+        required: true
+        default: "15"
+
+jobs:
+  run:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - run: pip install -r requirements.txt
+
+      - name: Offline end-to-end check (no API calls)
+        run: |
+          python -m src.disclosure.run --fake oracle --out-dir /tmp/check_disc --lines-per-dept 120 --scenarios S00,S10,S15
+          python -m src.disclosure.analyze --dir /tmp/check_disc > /dev/null
+
+      - name: Verify API key secret is set
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          case "${{ inputs.model_id }}" in
+            gemini*) [ -n "$GEMINI_API_KEY" ] || { echo "ERROR: GEMINI_API_KEY secret is not set."; exit 1; } ;;
+            *)       [ -n "$ANTHROPIC_API_KEY" ] || { echo "ERROR: ANTHROPIC_API_KEY secret is not set."; exit 1; } ;;
+          esac
+
+      - name: Show planned calls and estimated cost
+        run: |
+          python -m src.disclosure.run --dry-run --out-dir /tmp/plan \
+            --rules "${{ inputs.rules }}" --regimes "${{ inputs.regimes }}" \
+            --scenarios "${{ inputs.scenarios }}" --lines-per-dept "${{ inputs.lines_per_dept }}" \
+            --reps "${{ inputs.reps }}"
+
+      - name: Run disclosure experiment
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          TL="${{ inputs.thinking_level }}"
+          python -m src.disclosure.run ${TL:+--thinking-level "$TL"} \
+            --model-id "${{ inputs.model_id }}" --model-key "${{ inputs.model_key }}" \
+            --rules "${{ inputs.rules }}" --regimes "${{ inputs.regimes }}" \
+            --scenarios "${{ inputs.scenarios }}" --lines-per-dept "${{ inputs.lines_per_dept }}" \
+            --reps "${{ inputs.reps }}" --concurrency "${{ inputs.concurrency }}" \
+            --out-dir "results/disclosure_${{ inputs.model_key }}"
+
+      - name: Analyze and write Job Summary
+        if: always()
+        run: |
+          D="results/disclosure_${{ inputs.model_key }}"
+          if [ -d "$D" ]; then
+            python -m src.disclosure.analyze --dir "$D" > /dev/null
+            cat "$D/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Save results to a branch
+        if: always()
+        run: |
+          D="results/disclosure_${{ inputs.model_key }}"
+          [ -d "$D" ] || exit 0
+          [ -f "$D/report.md" ] && cat "$D/report.md"
+          B="results/disclosure-${{ inputs.model_key }}-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$B"
+          git add -f "$D"
+          git commit -q -m "Disclosure results: ${{ inputs.model_id }}, run ${{ github.run_id }}"
+          git push -q origin "$B"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: disclosure-${{ inputs.model_key }}-${{ github.run_id }}
+          path: results/
+          retention-days: 90
