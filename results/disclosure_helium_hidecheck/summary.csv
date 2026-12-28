@@ -1,0 +1,2 @@
+regime,rule,n,overall_acc,safe_acc,broken_single_acc,broken_cross_acc,false_approve,right_reason,quote_verified,manager_in_tokens
+biased,free_summary,5,0.0,,0.0,0.0,1.0,0.0,,1200
